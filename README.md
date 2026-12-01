@@ -1,9 +1,9 @@
 <div align="center">
 
   <h1>🌿 Planty</h1>
-  <p><strong>Простое и быстрое приложение для растений и питомцев</strong></p>
-  <p>Лёгкий интерфейс: календарь, дела на сегодня и карточка ухода. Без лишних экранов.</p>
-  <p><strong>Автор:</strong> Yury Mikhno</p>
+  <p><strong>A simple, fast app for plant and pet care</strong></p>
+  <p>A streamlined interface with a calendar, today’s tasks, and care cards.</p>
+  <p><strong>Author:</strong> Yury Mikhno</p>
 
 </div>
 
@@ -18,84 +18,84 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/ru-home.png" alt="Главный экран: календарь, погода и дела на сегодня" width="920" />
+  <img src="docs/screenshots/home.png" alt="Home screen showing the calendar, weather, and today’s tasks" width="920" />
 </p>
 
-Открыли — и сразу видно, кого полить и кого покормить. Данные остаются только у вас, на вашем компьютере.
+Open Planty to see which plants need watering and which pets need feeding. Your data stays on your computer.
 
 ---
 
-## Что внутри
+## Features
 
-* **Быстрые дела.** Всё, что пора сделать, — одна колода. Свайп «готово» или «пропустить».
-* **Лёгкие карточки.** Каталог растений с картинкой и уходом, питомцы со своими делами, календарь и погода у окна.
-* **Свой ритм.** Интервал полива считается по сезону и погоде. Можно задать дни вручную.
-* **Свой цветок.** Для растения «Другое» уход можно заполнить с помощью ИИ по латинскому названию.
-* **Вопрос ботанику.** OpenRouter, OpenAI или Сбер. Ключ хранится только у вас. Без ключа календарь работает как обычно.
-* **Русский и английский.**
+* **Task cards.** See everything that’s due in one deck. Swipe to mark a task as done or skip it.
+* **Care at a glance.** Browse a plant catalog with pictures and care instructions, track tasks for each pet, and check your calendar and local weather.
+* **Flexible watering schedules.** Planty calculates watering intervals based on the season and weather. You can also set the interval in days yourself.
+* **Custom plants.** Select “Other” and enter the plant’s Latin name to generate care instructions with AI.
+* **Ask the botanist.** Use OpenRouter, OpenAI, or Sber. Your API key is stored locally. The calendar works without an API key.
+* **Available in English and Russian.**
 
 <p align="center">
-  <img src="docs/screenshots/swipes.png" alt="Колода дел на сегодня" width="720" />
+  <img src="docs/screenshots/swipes.png" alt="Today’s task deck" width="720" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/plants.png" alt="Выбор растения из каталога" width="720" />
+  <img src="docs/screenshots/plants.png" alt="Selecting a plant from the catalog" width="720" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/interval.png" alt="Интервал полива" width="720" />
+  <img src="docs/screenshots/interval.png" alt="Watering interval" width="720" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings-llm.png" alt="Настройки языка и ботаника" width="720" />
+  <img src="docs/screenshots/settings-llm.png" alt="Language and botanist settings" width="720" />
 </p>
 
 ---
 
-## Запуск
+## Installation and launch
 
-Файлы лежат в [релизах](https://github.com/Duneholy/planty/releases). Node.js ставить не нужно.
+Download Planty from the [releases page](https://github.com/Duneholy/planty/releases). Node.js is bundled.
 
 ### Windows
 
-Скачайте архив, распакуйте его и дважды щёлкните **`Planty.bat`**. Браузер откроется сам. Закроете окно — Planty остановится.
+Download and extract the archive, then double-click **`Planty.bat`**. Your browser opens automatically. Close the launcher window to stop Planty.
 
 ### macOS
 
-Скачайте **`Planty-1.0.2-universal.dmg`** из [релизов](https://github.com/Duneholy/planty/releases).
+Download **`Planty-1.0.2-universal.dmg`** from the [releases page](https://github.com/Duneholy/planty/releases).
 
-1. Откройте образ.
-2. Запустите **`Install Planty.command`**. Если macOS спросит при первом запуске, выберите «Открыть».
-3. Установщик кладёт Planty в «Программы», снимает метку загрузки и открывает приложение.
+1. Open the disk image.
+2. Run **`Install Planty.command`**. If macOS prompts you the first time, choose “Open.”
+3. The installer copies Planty to Applications, clears the download quarantine flag, and opens the app.
 
-Дальше Planty запускается из «Программ» своим окном.
-
----
-
-## С чего начать
-
-1. Запустите Planty и создайте аккаунт — данные только у вас.
-2. Укажите координаты дома, чтобы погода совпала с вашим окном.
-3. Добавьте растения и, если есть, питомца.
-4. Каждый день открывайте колоду дел.
+After installation, open Planty from Applications. It runs in its own window.
 
 ---
 
-## Как устроено
+## Getting started
+
+1. Launch Planty and create a local account.
+2. Enter your home coordinates to get local weather.
+3. Add your plants and any pets you care for.
+4. Open the task deck each day to see what’s due.
+
+---
+
+## Project structure
 
 ```
-server.js          # приложение и календарь
-lib/               # аккаунты, погода, ботаник, советы по уходу
-public/            # интерфейс
-Planty.bat         # запуск на Windows
-desktop/main.js    # окно на macOS
-data/              # ваши данные — создаются у вас и в репозиторий не входят
+server.js          # app and calendar
+lib/               # accounts, weather, botanist, and care tips
+public/            # user interface
+Planty.bat         # Windows launcher
+desktop/main.js    # macOS app window
+data/              # user data, created locally and excluded from the repository
 ```
 
-Стек: **Node.js** и **Express**.
+Planty uses **Node.js** and **Express**.
 
 ---
 
-## Лицензия
+## License
 
 [MIT](LICENSE) © Yury Mikhno, 2026
