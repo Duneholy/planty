@@ -326,13 +326,18 @@ function migrate(data) {
   data.deletedPlantIds = Array.isArray(data.deletedPlantIds)
     ? data.deletedPlantIds.filter((id) => typeof id === 'string')
     : [];
+  data.deletedPetIds = Array.isArray(data.deletedPetIds)
+    ? data.deletedPetIds.filter((id) => typeof id === 'string')
+    : [];
   if (!Array.isArray(data.pets)) data.pets = [];
   if (!data.noAutoSeed) {
     for (const s of seedPlants) {
       if (!data.deletedPlantIds.includes(s.id) && !data.plants.some((p) => p.id === s.id)) data.plants.push(JSON.parse(JSON.stringify(s)));
     }
     for (const s of seedPets) {
-      if (!data.pets.some((p) => p.id === s.id)) data.pets.push(JSON.parse(JSON.stringify(s)));
+      if (!data.deletedPetIds.includes(s.id) && !data.pets.some((p) => p.id === s.id)) {
+        data.pets.push(JSON.parse(JSON.stringify(s)));
+      }
     }
   }
   for (const pet of data.pets) {
@@ -918,6 +923,9 @@ app.post('/api/pets', (req, res) => {
 app.delete('/api/pets/:id', (req, res) => {
   const pet = findPet(req.params.id);
   if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
+  if (seedPets.some((s) => s.id === pet.id) && !userDb().deletedPetIds.includes(pet.id)) {
+    userDb().deletedPetIds.push(pet.id);
+  }
   userDb().pets = userDb().pets.filter((p) => p.id !== req.params.id);
   saveData();
   res.json({ ok: true });
