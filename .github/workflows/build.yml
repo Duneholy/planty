@@ -45,7 +45,8 @@ jobs:
           npm install --no-save electron@45.8.2 electron-builder@26.18.0
           chmod +x "mac/Install Planty.command"
           npx electron-builder --mac dmg zip --universal --publish never
-          lipo -verify_arch x86_64 arm64 dist/mac-universal/Planty.app/Contents/MacOS/Planty
+          lipo -verify_arch x86_64 dist/mac-universal/Planty.app/Contents/MacOS/Planty
+          lipo -verify_arch arm64 dist/mac-universal/Planty.app/Contents/MacOS/Planty
           hdiutil verify dist/*.dmg
           unzip -tq dist/*-mac.zip
 
