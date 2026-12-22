@@ -4,7 +4,6 @@ const AI_PROVIDER_IDS = ['openrouter', 'openai', 'gigachat'];
 
 const state = {
   plants: [],
-  pets: [],
   llmEnabled: false,
   weather: null,
   settings: { lat: null, lon: null },
@@ -12,29 +11,21 @@ const state = {
   calCursor: startOfMonth(new Date()),
   selectedDay: null,   // 'YYYY-MM-DD'
   openPlantId: null,
-  openPetId: null,
   activeChat: {},      // plantId -> id сохранённого чата (null = новый)
   chatBusy: false,
-  catalog: { plantArtIds: [], petSpecies: [], emojis: [] },
-  formKind: null
+  catalog: { plantArtIds: [] },
+  formOpen: false
 };
 
 function plantArt(p) {
-  if (typeof plantArtHtml === 'function') return plantArtHtml(p);
-  return PLANT_ART[p.artId || p.id] || '';
-}
-function petArt(pet) {
-  if (typeof petArtHtml === 'function') return petArtHtml(pet);
-  return PET_ART[pet.id] || '';
+  // The adjacent plant or profile name already labels this illustration.
+  const svg = PLANT_ART[p.artId || p.id] || '';
+  return svg.replace(/role="img" aria-label="[^"]*"/, 'aria-hidden="true"');
 }
 
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const $ = (sel, root = document) => root.querySelector(sel);
-
-const MONTHS = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
-const MONTHS_GEN = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
-const WEEKDAYS = ['пн','вт','ср','чт','пт','сб','вс'];
 
 /* ————— утилиты дат ————— */
 
@@ -74,7 +65,7 @@ function weekdayLabels() {
 }
 
 function dateSlotHtml(id, value, attrs = '') {
-    const face = value ? fmtShort(value) : t('pickDate');
+  const face = value ? fmtShort(value) : t('pickDate');
   return `<span class="date-slot"><span class="date-face">${face}</span><input type="date" id="${id}" value="${escHtml(value || '')}" ${attrs}></span>`;
 }
 function bindDateFaces(root = document) {
@@ -90,14 +81,6 @@ function bindDateFaces(root = document) {
 function fmtFull(iso) { return fmtLong(iso); }
 function daysBetween(aIso, bIso) { return Math.round((fromIso(bIso) - fromIso(aIso)) / 86400000); }
 function addDays(iso, n) { const d = fromIso(iso); d.setDate(d.getDate() + n); return toIso(d); }
-
-function plural(n, one, few, many) {
-  const a = Math.abs(n) % 100, b = a % 10;
-  if (a > 10 && a < 20) return many;
-  if (b === 1) return one;
-  if (b >= 2 && b <= 4) return few;
-  return many;
-}
 
 function ageBits(months) {
   const y = Math.floor(months / 12), m = months % 12;
@@ -138,78 +121,34 @@ function waterInfo(plant) {
   return { state: 'ok', text: t('water.in', { time: qty(daysLeft, 'day') }), daysLeft, pct, last, due };
 }
 
-/* ————— задачи питомца ————— */
-
-function taskInfo(task) {
-  const last = task.history.length ? task.history[task.history.length - 1] : null;
-  if (!last) return { state: 'due', text: t('task.never'), daysLeft: 0, last: null, due: null };
-  const due = addDays(last, task.intervalDays);
-  const daysLeft = daysBetween(todayIso(), due);
-  if (daysLeft <= 0) return { state: 'due', text: t('task.due'), daysLeft, last, due };
-  if (daysLeft === 1) return { state: 'soon', text: t('task.tomorrow'), daysLeft, last, due };
-  return { state: 'ok', text: t('task.in', { time: qty(daysLeft, 'day') }), daysLeft, last, due };
-}
-
-function petAgeText(birthDate, ageMonths) {
-  if (ageMonths <= 0) return t('age.under');
-  return ageBits(ageMonths);
+function intervalFactors(plant) {
+  const { factors, season, tempSource, humSource } = plant.computed;
+  const format = new Intl.NumberFormat(localeTag(), { maximumFractionDigits: 2 });
+  const parts = [t('interval.base', { time: qty(plant.wateringIntervalDays, 'day') })];
+  parts.push(season ? `${seasonLabel(season)} ×${format.format(factors.season)}` : t('interval.noSeason'));
+  if (tempSource) parts.push(`${t('interval.temp.' + tempSource)} ×${format.format(factors.temp)}`);
+  if (humSource) parts.push(`${t('interval.hum.' + humSource)} ×${format.format(factors.hum)}`);
+  return parts.join(' · ');
 }
 
 /* ————— API ————— */
 
 async function api(url, opts = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (state.user) headers['X-Planty-Profile'] = state.user.id;
   const res = await fetch(url, {
-    headers: { 'content-type': 'application/json' },
+    headers,
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !String(url).includes('/api/auth/')) showLoggedOut();
-  if (!res.ok) throw new Error(translateError(data.error) || t('serverErr'));
+  if (res.status === 401 && state.user) location.reload();
+  if (!res.ok) {
+    const error = new Error(translateError(data.error));
+    error.status = res.status;
+    throw error;
+  }
   return data;
-}
-
-async function readOpenRouterModels(key) {
-  let res;
-  try {
-    res = await fetch('https://openrouter.ai/api/v1/models', {
-      headers: { Authorization: `Bearer ${key}` }
-    });
-  } catch (_) {
-    throw new Error(t('modelsOffline'));
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = (data.error && data.error.message) || `OpenRouter HTTP ${res.status}`;
-    throw new Error(t('modelsFail', { detail: msg }));
-  }
-  return ((data.data) || [])
-    .map((model) => ({ id: model.id, name: model.name || model.id }))
-    .filter((model) => model.id);
-}
-
-async function completeOpenRouter(key, model, messages, maxTokens = 1024) {
-  let res;
-  try {
-    res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ model, temperature: 0.4, max_tokens: maxTokens, messages })
-    });
-  } catch (_) {
-    throw new Error(t('replyOffline'));
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = (data.error && data.error.message) || `OpenRouter HTTP ${res.status}`;
-    throw new Error(t('replyFail', { detail: msg }));
-  }
-  const reply = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  if (!reply || !String(reply).trim()) throw new Error(t('replyEmpty'));
-  return String(reply).trim();
 }
 
 async function readProviderWeather(provider, lat, lon) {
@@ -260,7 +199,6 @@ async function fetchWeatherFromBrowser() {
 async function loadPlants() {
   const data = await api('/api/plants');
   state.plants = data.plants;
-  state.pets = data.pets || [];
   state.llmEnabled = data.llmEnabled;
   state.weather = data.weather;
   state.settings = data.settings || { lat: null, lon: null };
@@ -312,23 +250,6 @@ function renderCalendar() {
     }
   }
 
-  // дела питомцев: отметки задач и ближайшие запланированные (одна точка на питомца в день)
-  const petDone = {};    // iso -> [{ pet, tasks: [task] }]
-  const petPlanned = {}; // iso -> [{ pet, tasks: [{ t, overdue }] }]
-  for (const pet of state.pets) {
-    const doneByDay = {};
-    const plannedByDay = {};
-    for (const t of pet.tasks) {
-      for (const d of t.history) (doneByDay[d] ||= []).push(t);
-      const info = taskInfo(t);
-      const due = info.due || todayIso();
-      const key = daysBetween(todayIso(), due) < 0 ? todayIso() : due; // просроченные — на сегодня
-      (plannedByDay[key] ||= []).push({ t, overdue: !info.last || info.daysLeft < 0 });
-    }
-    for (const [d, tasks] of Object.entries(doneByDay)) (petDone[d] ||= []).push({ pet, tasks });
-    for (const [d, tasks] of Object.entries(plannedByDay)) (petPlanned[d] ||= []).push({ pet, tasks });
-  }
-
   const first = new Date(cur.getFullYear(), cur.getMonth(), 1);
   const offset = (first.getDay() + 6) % 7; // понедельник — первый
   const start = new Date(first);
@@ -343,9 +264,7 @@ function renderCalendar() {
     const other = d.getMonth() !== cur.getMonth();
     const dots = [
       ...(watered[iso] || []).map((p) => `<i style="--dot:${p.accent}"></i>`),
-      ...(petDone[iso] || []).map(({ pet }) => `<i style="--dot:${pet.accent}"></i>`),
       ...(planned[iso] || []).map((p) => `<i class="is-plan" style="--dot:${p.accent}"></i>`),
-      ...(petPlanned[iso] || []).map(({ pet }) => `<i class="is-plan" style="--dot:${pet.accent}"></i>`)
     ].slice(0, 4).join('');
     const cls = ['cal-day', other && 'is-other', iso === today && 'is-today', iso === state.selectedDay && 'is-selected']
       .filter(Boolean).join(' ');
@@ -355,7 +274,6 @@ function renderCalendar() {
 
   $('#calLegend').innerHTML =
     state.plants.map((p) => `<span class="key"><i style="background:${p.accent}"></i>${escHtml(displayPlantName(p))}</span>`).join('') +
-    state.pets.map((p) => `<span class="key"><i style="background:${p.accent}"></i>${escHtml(p.name)}</span>`).join('') +
     `<span class="hint">${t('legend')}</span>`;
 
   $('#calGrid').querySelectorAll('.cal-day').forEach((btn) => {
@@ -372,13 +290,9 @@ function renderCalendar() {
     const iso = state.selectedDay;
     const w = watered[iso] || [];
     const pl = planned[iso] || [];
-    const taskList = (tasks) => tasks.map((task) => `${task.emoji} ${taskLabel(task)}`).join(', ');
     const items = [
       ...w.map((p) => `<li><i style="background:${p.accent}"></i>${t('day.watered', { name: escHtml(displayPlantName(p)) })}</li>`),
-      ...(petDone[iso] || []).map(({ pet, tasks }) => `<li><i style="background:${pet.accent}"></i>${t('day.petDone', { name: escHtml(pet.name), tasks: escHtml(taskList(tasks)) })}</li>`),
       ...pl.map((p) => `<li><i style="background:${p.accent}"></i>${daysBetween(todayIso(), nextDue(p)) < 0 ? t('day.waterLate', { name: escHtml(displayPlantName(p)) }) : t('day.waterPlan', { name: escHtml(displayPlantName(p)) })}</li>`),
-      ...(petPlanned[iso] || []).map(({ pet, tasks }) =>
-        `<li><i style="background:${pet.accent}"></i>${tasks.some((x) => x.overdue) ? t('day.petLate', { name: escHtml(pet.name), tasks: escHtml(taskList(tasks.map((x) => x.t))) }) : t('day.petPlan', { name: escHtml(pet.name), tasks: escHtml(taskList(tasks.map((x) => x.t))) })}</li>`)
     ];
     details.innerHTML = `<b>${fmtFull(iso)}</b>` +
       (items.length ? `<ul>${items.join('')}</ul>` : `<div>${t('day.empty')}</div>`);
@@ -483,35 +397,11 @@ function renderToday() {
       }).join('')
     : '';
 
-  // задачи питомцев
-  const petDue = [], petSoon = [];
-  for (const pet of state.pets) {
-    for (const task of pet.tasks) {
-      const info = taskInfo(task);
-      if (info.state === 'due') petDue.push({ pet, task, info });
-      if (info.state === 'soon') petSoon.push({ pet, task });
-    }
-  }
-
-  html += petDue.map(({ pet, task, info }) => {
-    const overdueDays = info.last ? -info.daysLeft : null;
-    const sub = !info.last ? t('task.never') : overdueDays > 0 ? t('water.overdue', { time: qty(overdueDays, 'day') }) : t('water.scheduled');
-    return `
-      <div class="today-item">
-        <i style="background:${pet.accent}"></i>
-        <span class="t-name">${escHtml(pet.name)}: ${escHtml(taskLabel(task))}<span class="t-sub">${sub}</span></span>
-        <button class="btn btn-water" data-today-task="${pet.id}:${task.id}">${task.emoji} ${t('done')}</button>
-      </div>`;
-  }).join('');
-
-  if (!due.length && !petDue.length) {
+  if (!due.length) {
     html = `<div class="today-empty">${t('today.empty')}</div>`;
   }
 
-  const tomorrow = [
-    ...soon.map((x) => displayPlantName(x.p)),
-    ...petSoon.map(({ pet, task }) => `${pet.name}: ${taskLabel(task)}`)
-  ];
+  const tomorrow = soon.map(({ p }) => escHtml(displayPlantName(p)));
   if (tomorrow.length) {
     html += `<div class="today-tomorrow">${t('today.tomorrow', { list: tomorrow.join(', ') })}</div>`;
   }
@@ -519,10 +409,6 @@ function renderToday() {
   $('#todayList').innerHTML = html;
   $('#todayList').querySelectorAll('[data-today-water]').forEach((btn) => {
     btn.addEventListener('click', () => addWatering(btn.dataset.todayWater, todayIso()));
-  });
-  $('#todayList').querySelectorAll('[data-today-task]').forEach((btn) => {
-    const [petId, taskId] = btn.dataset.todayTask.split(':');
-    btn.addEventListener('click', () => markTask(petId, taskId));
   });
 }
 
@@ -536,7 +422,7 @@ function renderGrid() {
     const view = viewPlant(p);
     const badgeText = info.state === 'due' ? t('water.badge') : info.state === 'soon' ? t('water.tomorrow') : t('card.ok');
     return `
-    <button class="plant-card" data-plant="${p.id}" style="--accent:${p.accent}" aria-label="${t('openCard', { name: view.name })}">
+    <button class="plant-card" data-plant="${p.id}" style="--accent:${p.accent}" aria-label="${t('openCard', { name: escHtml(view.name) })}">
       <div class="plant-art">
         <span class="badge ${badgeCls}">${badgeText}</span>
         ${plantArt(p)}
@@ -565,44 +451,6 @@ function renderGrid() {
   });
 }
 
-/* ————— карточки питомцев ————— */
-
-function renderPets() {
-  $('#petGrid').innerHTML = state.pets.map((pet) => {
-    const c = pet.computed || {};
-    const infos = pet.tasks.map((t) => ({ t, info: taskInfo(t) }));
-    const dueCount = infos.filter((x) => x.info.state === 'due').length;
-    const soonCount = infos.filter((x) => x.info.state === 'soon').length;
-    const badgeCls = dueCount ? 'is-due' : soonCount ? 'is-soon' : 'is-ok';
-    const badgeText = dueCount
-      ? t('task.badge', { n: dueCount, word: qtyWord(dueCount, 'taskword') })
-      : soonCount ? t('task.soon') : t('task.allDone');
-    return `
-    <button class="plant-card" data-pet="${pet.id}" style="--accent:${pet.accent}" aria-label="${t('openCard', { name: pet.name })}">
-      <div class="plant-art">
-        <span class="badge ${badgeCls}">${badgeText}</span>
-        ${petArt(pet)}
-      </div>
-      <div class="plant-body">
-        <div>
-          <div class="plant-name">${pet.name}</div>
-          <div class="plant-latin">${escHtml(speciesLabel(pet.kind, pet.species))} · ${petAgeText(pet.birthDate, c.ageMonths || 0)}</div>
-        </div>
-        <div class="pet-tasks">
-          ${infos.map(({ t: task, info }) => `
-            <div class="pet-task ${info.state === 'due' ? 'is-due' : info.state === 'soon' ? 'is-soon' : ''}">
-              <span>${task.emoji} ${escHtml(taskLabel(task))}</span><b>${info.text}</b>
-            </div>`).join('')}
-        </div>
-      </div>
-    </button>`;
-  }).join('');
-
-  $('#petGrid').querySelectorAll('.plant-card').forEach((card) => {
-    card.addEventListener('click', () => openPetModal(card.dataset.pet));
-  });
-}
-
 /* ————— модалка ————— */
 
 function openModal(plantId) {
@@ -614,196 +462,8 @@ function openModal(plantId) {
 
 function closeModal() {
   state.openPlantId = null;
-  state.openPetId = null;
   $('#modalBackdrop').hidden = true;
   document.body.style.overflow = '';
-}
-
-/* ————— модалка питомца ————— */
-
-function openPetModal(petId) {
-  state.openPetId = petId;
-  renderPetModal();
-  $('#modalBackdrop').hidden = false;
-  document.body.style.overflow = 'hidden';
-}
-
-function renderPetModal() {
-  const pet = state.pets.find((x) => x.id === state.openPetId);
-  if (!pet) return;
-  const c = pet.computed || {};
-  const chats = pet.chats || [];
-  const activeChat = chats.find((x) => x.id === state.activeChat[pet.id]) || null;
-  const msgs = activeChat ? activeChat.messages : [];
-
-  $('#modalContent').innerHTML = `
-  <div class="m-hero" style="--accent:${pet.accent}">
-    ${petArt(pet)}
-    <div class="m-titles">
-      <h2 id="modalTitle">${pet.name}</h2>
-      <div class="plant-latin">${escHtml(speciesLabel(pet.kind, pet.species))} · ${escHtml(pet.latin)}</div>
-      <button type="button" class="btn btn-ghost btn-danger m-delete" id="deletePetBtn">${t('deletePet')}</button>
-      <div class="m-age" id="petAgeBox">
-        <span>${t('age.label', { age: petAgeText(pet.birthDate, c.ageMonths || 0) })}</span>
-        <button id="petAgeEdit" title="${t('age.editBirth')}">✎</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="m-section">
-    <h3>${t('pet.recs')}</h3>
-    <div class="rec-meta">${t('pet.meta', { season: seasonLabel(c.season), stage: escHtml(stageLabel(pet, c)), age: petAgeText(pet.birthDate, c.ageMonths || 0) })}</div>
-    <ul class="tips pet-tips">${petTipList(pet).map((tip) => `<li>${escHtml(tip)}</li>`).join('')}</ul>
-  </div>
-
-  <div class="m-section">
-    <h3>${t('pet.care')}</h3>
-    ${pet.tasks.map((task) => {
-      const info = taskInfo(task);
-      return `
-      <div class="task-block ${info.state === 'due' ? 'is-due' : ''}">
-        <div class="task-head">
-          <span class="task-name">${task.emoji} ${escHtml(taskLabel(task))}</span>
-          <button class="btn btn-water" data-task-done="${task.id}">${t('markDone')}</button>
-        </div>
-        <div class="task-status ${info.state === 'due' ? 'is-due' : ''}">
-          ${info.last
-            ? t('pet.last', { date: fmtShort(info.last), next: info.state === 'due' ? `<b>${t('dueBang')}</b>` : t('pet.next', { date: fmtShort(info.due) }) })
-            : t('pet.never')}
-        </div>
-        <div class="water-date task-date">
-          <input type="date" data-task-date="${task.id}" max="${todayIso()}">
-          <button class="btn btn-ghost" type="button" data-task-add="${task.id}">${t('markDate')}</button>
-        </div>
-        <form class="manual-int task-int" data-task-int="${task.id}">
-          ${t('everyDays')} <input type="number" min="1" max="60" value="${task.intervalDays}"> ${t('daysShort')}
-          <button class="btn btn-ghost" type="submit">${t('save')}</button>
-          ${task.id !== 'water' && task.id !== 'food' ? `<button type="button" class="btn btn-ghost btn-danger" data-task-rm="${task.id}">${t('deleteTask')}</button>` : ''}
-        </form>
-        ${task.history.length
-          ? `<div class="history">${[...task.history].reverse().slice(0, 2).map((d) =>
-              `<span class="h-chip">${fmtShort(d)}<button data-task-del="${task.id}|${d}" title="${t('removeMark')}" aria-label="${t('removeMark')} ${fmtShort(d)}">✕</button></span>`).join('')}</div>`
-          : ''}
-      </div>`;
-    }).join('')}
-    ${pet.tasks.filter((t) => t.id !== 'water' && t.id !== 'food').length < 6 ? `
-    <div class="task-add-block" id="petTaskAddBlock">
-      <h4>${t('pet.newTask')}</h4>
-      <form class="task-add-form" id="petTaskAddForm">
-        <div class="task-add-row">
-          ${emojiButtonHtml('petTaskEmoji', '⭐')}
-          <input type="text" id="petTaskName" placeholder="${t('taskNamePh')}" maxlength="60" required>
-          <label class="custom-days">${t('everyDays')} <input type="number" id="petTaskDays" min="1" max="60" value="3"> ${t('daysShort')}</label>
-        </div>
-        <button class="btn btn-green" type="submit">${t('add')}</button>
-      </form>
-    </div>` : ''}
-  </div>
-
-  ${chatSectionHtml(chats, activeChat, msgs, {
-    title: t('askPet'),
-    empty: t('petEmpty'),
-    placeholder: t('petPh')
-  })}`;
-
-  fillChatMessages(msgs);
-  wirePetModal(pet);
-}
-
-function wirePetModal(pet) {
-  $('#deletePetBtn').addEventListener('click', () => deletePet(pet.id));
-
-  const taskAdd = $('#petTaskAddForm');
-  if (taskAdd) {
-    wireEmojiButtons(taskAdd);
-    taskAdd.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        await mutate(`/api/pets/${pet.id}/tasks`, {
-          method: 'POST',
-          body: {
-            name: $('#petTaskName').value.trim(),
-            emoji: $('#petTaskEmoji').value,
-            intervalDays: Number($('#petTaskDays').value)
-          }
-        });
-        toast(t('taskAdded'));
-      } catch (err) { toast(err.message); }
-    });
-  }
-
-  $('#modalContent').querySelectorAll('[data-task-rm]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!confirm(t('deleteTaskQ'))) return;
-      try {
-        await mutate(`/api/pets/${pet.id}/tasks/${btn.dataset.taskRm}`, { method: 'DELETE' });
-      } catch (err) { toast(err.message); }
-    });
-  });
-
-  $('#petAgeEdit').addEventListener('click', () => {
-    $('#petAgeBox').innerHTML = `
-      <span>${t('age.born')}</span>
-      ${dateSlotHtml('petAgeInput', pet.birthDate, `max="${todayIso()}"`)}
-      <button id="petAgeSave">✓</button>`;
-    bindDateFaces($('#petAgeBox'));
-    $('#petAgeSave').addEventListener('click', async () => {
-      try {
-        await mutate(`/api/pets/${pet.id}`, { method: 'PATCH', body: { birthDate: $('#petAgeInput').value } });
-      } catch (e) { toast(e.message); }
-    });
-  });
-
-  $('#modalContent').querySelectorAll('[data-task-done]').forEach((btn) => {
-    btn.addEventListener('click', () => markTask(pet.id, btn.dataset.taskDone));
-  });
-
-  // отметка задним числом
-  $('#modalContent').querySelectorAll('[data-task-add]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const input = $(`[data-task-date="${btn.dataset.taskAdd}"]`, $('#modalContent'));
-      if (input.value) markTask(pet.id, btn.dataset.taskAdd, input.value);
-      else toast(t('pickDate'));
-    });
-  });
-
-  $('#modalContent').querySelectorAll('[data-task-int]').forEach((form) => {
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const v = Number($('input', form).value);
-      try {
-        await mutate(`/api/pets/${pet.id}/tasks/${form.dataset.taskInt}`, { method: 'PATCH', body: { intervalDays: v } });
-        toast(t('intervalToast', { time: qty(v, 'day') }));
-      } catch (err) { toast(err.message); }
-    });
-  });
-
-  $('#modalContent').querySelectorAll('[data-task-del]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const [taskId, date] = btn.dataset.taskDel.split('|');
-      try {
-        await mutate(`/api/pets/${pet.id}/tasks/${taskId}/done/${date}`, { method: 'DELETE' });
-      } catch (e) { toast(e.message); }
-    });
-  });
-
-  // чат о питомце
-  wireChat(pet.id, {
-    bodyKey: 'petId',
-    deleteBase: `/api/pets/${pet.id}/chats`,
-    rerender: renderPetModal,
-    typing: t('typing')
-  });
-}
-
-async function markTask(petId, taskId, date = todayIso()) {
-  if (date > todayIso()) { toast(t('futureMark')); return; }
-  const pet = state.pets.find((x) => x.id === petId);
-  const task = pet && pet.tasks.find((t) => t.id === taskId);
-  try {
-    await mutate(`/api/pets/${petId}/tasks/${taskId}/done`, { method: 'POST', body: { date } });
-    toast(task ? t('markedTask', { emoji: task.emoji, name: taskLabel(task), date: fmtShort(date) }) : t('marked'));
-  } catch (e) { toast(e.message); }
 }
 
 function renderModal() {
@@ -826,8 +486,8 @@ function renderModal() {
   <div class="m-hero" style="--accent:${p.accent}">
     ${plantArt(p)}
     <div class="m-titles">
-      <h2 id="modalTitle">${p.name}</h2>
-      <div class="plant-latin">${p.latin}</div>
+      <h2 id="modalTitle">${escHtml(p.name)}</h2>
+      <div class="plant-latin">${escHtml(p.latin)}</div>
       <button type="button" class="btn btn-ghost btn-danger m-delete" id="deletePlantBtn">${t('deletePlant')}</button>
       <div class="m-age" id="ageBox">
         <span>🎂 ${ageText(p.acquiredAt)}</span>
@@ -845,15 +505,15 @@ function renderModal() {
     ${raw.artId === 'other' && !state.llmEnabled ? `<p class="form-note care-ai-hint">${t('fillAiNeed')}</p>` : ''}
     <div class="care-block">
       <h4>${t('light')}</h4>
-      <p>${p.lightFull}</p>
+      <p>${escHtml(p.lightFull)}</p>
     </div>
     <div class="care-block">
       <h4>${t('humidity')} <small>${t('cond.norm', { min: p.humMin, max: p.humMax, unit: ' %' })}</small></h4>
-      <p>${p.humidityFull}</p>
+      <p>${escHtml(p.humidityFull)}</p>
     </div>
     <div class="care-block">
       <h4>${t('temperature')} <small>${t('cond.norm', { min: p.tempMin, max: p.tempMax, unit: ' °C' })}</small></h4>
-      <p>${p.temperatureFull}</p>
+      <p>${escHtml(p.temperatureFull)}</p>
     </div>
     <div class="care-block">
       <h4>${t('tips')}</h4>
@@ -869,8 +529,8 @@ function renderModal() {
       ${statusLine(t('humidity'), c.effHum, c.humStatus, '%', p.humMin, p.humMax)}
     </div>
     <form class="env-form" id="envForm">
-      <label>${t('roomC')} <input type="number" step="0.5" min="-30" max="50" id="envTemp" value="${p.envTemp ?? ''}" placeholder="${c.tempSource === 'weather' ? t('likeStreet') : '—'}"></label>
-      <label>${t('atPlant')} <input type="number" step="1" min="0" max="100" id="envHum" value="${p.envHumidity ?? ''}" placeholder="${c.humSource === 'weather' ? t('likeStreet') : '—'}"></label>
+      <label>${t('roomC')} <input type="number" step="0.5" min="-30" max="50" id="envTemp" value="${p.envTemp ?? ''}" placeholder="—"></label>
+      <label>${t('atPlant')} <input type="number" step="1" min="0" max="100" id="envHum" value="${p.envHumidity ?? ''}" placeholder="—"></label>
       <button class="btn btn-ghost" type="submit">${t('save')}</button>
     </form>
     <div class="cond-hint">${t('cond.hint')}</div>
@@ -884,13 +544,14 @@ function renderModal() {
       </div>
       ${p.intervalMode === 'manual'
         ? `<form class="manual-int" id="manualForm">
-             ${t('everyDays')} <input type="number" id="manualInput" min="1" max="60" value="${p.manualInterval || c.recommendedInterval || p.wateringIntervalDays}"> ${t('daysShort')}
+             ${t('everyDays')} <input type="number" id="manualInput" aria-label="${t('interval')}" min="1" max="60" required value="${p.manualInterval || c.recommendedInterval || p.wateringIntervalDays}"> ${t('daysShort')}
              <button class="btn btn-ghost" type="submit">${t('save')}</button>
              <small>${t('smartSuggest', { time: qty(c.recommendedInterval, 'day') })}</small>
            </form>`
         : `<div class="interval-smart">
-             <b>${t('every', { time: qty(c.recommendedInterval || p.wateringIntervalDays, 'day') })}</b>
-             <small>${t('baseFormula', { n: p.wateringIntervalDays, season: seasonLabel(c.season), factors: c.factors ? `×${c.factors.season} ${t('factorRest', { temp: c.factors.temp, hum: c.factors.hum })}` : '' })}</small>
+             <b>${t('smartCheck', { time: qty(effInterval(p), 'day') })}</b>
+             <small>${intervalFactors(p)}</small>
+             <p>${t('check.' + c.waterCheck)}</p>
            </div>`}
     </div>
   </div>
@@ -938,11 +599,7 @@ function renderModal() {
     </div>
   </div>
 
-  ${chatSectionHtml(chats, activeChat, msgs, {
-    title: t('askBotanist'),
-    empty: t('botanistEmpty'),
-    placeholder: t('botanistPh')
-  })}`;
+  ${chatSectionHtml(chats, activeChat, msgs)}`;
 
   // текст заметок и сообщений вставляем как textContent — без риска HTML-инъекции
   const notesEls = $('#modalContent').querySelectorAll('.note');
@@ -955,12 +612,12 @@ function renderModal() {
   wireModal(p);
 }
 
-/* ————— чат с LLM: общие блоки для растений и питомцев ————— */
+/* ————— чат с ботаником ————— */
 
-function chatSectionHtml(chats, activeChat, msgs, opts) {
+function chatSectionHtml(chats, activeChat, msgs) {
   return `
   <div class="m-section">
-    <h3>${opts.title}</h3>
+    <h3>${t('askBotanist')}</h3>
     <div class="chat-top">
       <select id="chatSelect" aria-label="${t('chatPick')}">
         <option value="">${t('newChat')}</option>
@@ -971,10 +628,10 @@ function chatSectionHtml(chats, activeChat, msgs, opts) {
     <div class="chat-box" id="chatBox">
       ${msgs.length
         ? msgs.map((m) => `<div class="msg ${m.role}"></div>`).join('')
-        : `<div class="chat-empty">${opts.empty}</div>`}
+        : `<div class="chat-empty">${t('botanistEmpty')}</div>`}
     </div>
     <form class="chat-form" id="chatForm">
-      <textarea id="chatInput" rows="1" placeholder="${opts.placeholder}" ${state.llmEnabled ? '' : 'disabled'}></textarea>
+      <textarea id="chatInput" rows="1" placeholder="${t('botanistPh')}" ${state.llmEnabled ? '' : 'disabled'}></textarea>
       <button class="btn btn-green" type="submit" ${state.llmEnabled ? '' : 'disabled'}>➤</button>
     </form>
     ${state.llmEnabled ? '' : `<div class="chat-note">${t('chatOff')}</div>`}
@@ -987,19 +644,18 @@ function fillChatMessages(msgs) {
   $('#chatBox').scrollTop = $('#chatBox').scrollHeight;
 }
 
-// opts: { bodyKey: 'plantId' | 'petId', deleteBase, rerender, typing }
-function wireChat(ownerId, opts) {
+function wireChat(plantId) {
   $('#chatSelect').addEventListener('change', () => {
-    state.activeChat[ownerId] = $('#chatSelect').value || null;
-    opts.rerender();
+    state.activeChat[plantId] = $('#chatSelect').value || null;
+    renderModal();
   });
   const chatDelete = $('#chatDelete');
   if (chatDelete) {
     chatDelete.addEventListener('click', async () => {
       try {
-        const id = state.activeChat[ownerId];
-        state.activeChat[ownerId] = null;
-        await mutate(`${opts.deleteBase}/${id}`, { method: 'DELETE' });
+        const id = state.activeChat[plantId];
+        state.activeChat[plantId] = null;
+        await mutate(`/api/plants/${plantId}/chats/${id}`, { method: 'DELETE' });
       } catch (e) { toast(e.message); }
     });
   }
@@ -1027,21 +683,14 @@ function wireChat(ownerId, opts) {
     autogrow();
 
     appendMsg('user', text);
-    const typing = appendMsg('assistant typing', opts.typing);
+    const typing = appendMsg('assistant typing', t('botanistTyping'));
     state.chatBusy = true;
     try {
-      let data = await api('/api/chat', {
+      const data = await api('/api/chat', {
         method: 'POST',
-        body: { [opts.bodyKey]: ownerId, chatId: state.activeChat[ownerId] || null, message: text }
+        body: { plantId, chatId: state.activeChat[plantId] || null, message: text }
       });
-      if (data.relay === 'openrouter') {
-        const reply = await completeOpenRouter(data.key, data.model, data.messages);
-        data = await api('/api/chat/commit', {
-          method: 'POST',
-          body: { [opts.bodyKey]: ownerId, chatId: state.activeChat[ownerId] || null, message: text, reply }
-        });
-      }
-      state.activeChat[ownerId] = data.chatId;
+      state.activeChat[plantId] = data.chatId;
       await loadPlants();
       renderAll(); // модалка перерисуется с сохранённой историей
     } catch (err) {
@@ -1080,11 +729,7 @@ async function submitAiCare() {
   if (!latin) { toast(t('err.needLatin')); return; }
   $('#aiCareOk').disabled = true;
   try {
-    let data = await api(`/api/plants/${id}/ai-care`, { method: 'POST', body: { latin } });
-    if (data.relay === 'openrouter') {
-      const reply = await completeOpenRouter(data.key, data.model, data.messages, data.maxTokens || 1600);
-      await api(`/api/plants/${id}/ai-care/apply`, { method: 'POST', body: { latin, reply } });
-    }
+    await api(`/api/plants/${id}/ai-care`, { method: 'POST', body: { latin } });
     closeAiCare();
     await loadPlants();
     renderAll();
@@ -1218,12 +863,7 @@ function wireModal(p) {
   });
 
   // чат с ботаником
-  wireChat(p.id, {
-    bodyKey: 'plantId',
-    deleteBase: `/api/plants/${p.id}/chats`,
-    rerender: renderModal,
-    typing: t('botanistTyping')
-  });
+  wireChat(p.id);
 }
 
 function appendMsg(cls, text) {
@@ -1252,60 +892,15 @@ function artIds() {
   return window.PLANT_GALLERY_IDS || state.catalog.plantArtIds || [];
 }
 
-function emojiButtonHtml(inputId, selected) {
-  const val = selected || '⭐';
-  return `<button type="button" class="emoji-launch" data-emoji-for="${inputId}" aria-label="${t('pickEmoji')}">${val}</button><input type="hidden" id="${inputId}" value="${escHtml(val)}">`;
-}
-
-function openEmojiSheet(inputId) {
-  const emojis = state.catalog.emojis || [];
-  const current = document.getElementById(inputId)?.value;
-  let backdrop = document.getElementById('emojiBackdrop');
-  if (!backdrop) {
-    backdrop = document.createElement('div');
-    backdrop.id = 'emojiBackdrop';
-    backdrop.className = 'emoji-sheet-backdrop';
-    document.body.appendChild(backdrop);
-  }
-  backdrop.hidden = false;
-  backdrop.innerHTML = `
-    <div class="emoji-sheet" role="dialog" aria-modal="true" aria-label="${t('emojiSheet')}">
-      <div class="emoji-sheet-head">
-        <b>${t('emoji')}</b>
-        <button type="button" class="emoji-sheet-close" aria-label="${t('close')}">✕</button>
-      </div>
-      <div class="emoji-sheet-grid">${emojis.map((e) =>
-        `<button type="button" class="emoji-cell ${e === current ? 'is-on' : ''}">${e}</button>`).join('')}</div>
-    </div>`;
-  const close = () => { backdrop.hidden = true; };
-  $('.emoji-sheet-close', backdrop).addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
-  backdrop.querySelectorAll('.emoji-cell').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const input = document.getElementById(inputId);
-      const launch = document.querySelector(`[data-emoji-for="${inputId}"]`);
-      if (input) input.value = btn.textContent;
-      if (launch) launch.textContent = btn.textContent;
-      close();
-    });
-  });
-}
-
-function wireEmojiButtons(root) {
-  root.querySelectorAll('.emoji-launch').forEach((btn) => {
-    btn.addEventListener('click', () => openEmojiSheet(btn.dataset.emojiFor));
-  });
-}
-
 function closeForm() {
-  state.formKind = null;
+  state.formOpen = false;
   closeAcquiredPicker();
   $('#formBackdrop').hidden = true;
-  document.body.style.overflow = (state.openPlantId || state.openPetId) ? 'hidden' : '';
+  document.body.style.overflow = state.openPlantId ? 'hidden' : '';
 }
 
-function openForm(kind) {
-  state.formKind = kind;
+function openForm() {
+  state.formOpen = true;
   state._acquiredAt = todayIso();
   state._acqCursor = startOfMonth(fromIso(state._acquiredAt));
   state._plantArt = artIds()[0] || 'monstera';
@@ -1313,16 +908,9 @@ function openForm(kind) {
     ? state.catalog.accents
     : ['#3BA55D', '#F5A503', '#FF5C39', '#A96FD6', '#3E8EDE', '#F0567E', '#F2C230', '#9BC53D'];
   state._plantAccent = accents[Math.floor(Math.random() * accents.length)];
-  state._petKind = (state.catalog.petSpecies[0] && state.catalog.petSpecies[0].kind) || 'hamster';
-  state._petCustom = [];
   $('#formBackdrop').hidden = false;
   document.body.style.overflow = 'hidden';
-  renderForm();
-}
-
-function renderForm() {
-  if (state.formKind === 'plant') renderAddPlantForm();
-  else if (state.formKind === 'pet') renderAddPetForm();
+  renderAddPlantForm();
 }
 
 function plantMeta(id) {
@@ -1337,19 +925,13 @@ function plantLabel(id) {
   return translated || (window.PLANT_LABELS && window.PLANT_LABELS[id]) || id;
 }
 function displayPlantName(p) {
-  const meta = plantMeta(p.artId);
-  const ru = meta && meta.name;
-  if (!ru || lang === 'ru') return p.name;
+  if (lang === 'ru' || p.artId === 'other') return p.name;
   const numbered = String(p.name).match(/^(.*) \[(\d+)\]$/);
   const base = numbered ? numbered[1] : p.name;
-  if (base !== ru) return p.name;
+  // The original sample collection used longer names than the catalog.
+  if (base !== plantMeta(p.artId)?.name && p.id !== p.artId) return p.name;
   const label = plantLabel(p.artId);
   return numbered ? `${label} [${numbered[2]}]` : label;
-}
-function speciesLabel(kind, fallback) {
-  const translated = typeof I18N_PETS !== 'undefined' && I18N_PETS[lang] && I18N_PETS[lang][kind];
-  if (lang !== 'ru' && translated) return translated;
-  return fallback || translated || kind;
 }
 function lightPack(id) {
   const pack = typeof I18N_LIGHTS !== 'undefined' && I18N_LIGHTS[lang] && I18N_LIGHTS[lang][id];
@@ -1366,31 +948,9 @@ const RU_LIGHT = {
   'Тень': 'shade',
   'Прямое солнце': 'sun'
 };
-const RU_TASK = { protein: 'Дать белок', veggies: 'Овощи и фрукты', nuts: 'Орехи' };
-function taskLabel(task) {
-  if (task.id === 'water' || task.id === 'food') return t('task.' + task.id);
-  if (RU_TASK[task.id] && task.name === RU_TASK[task.id]) return t('task.' + task.id);
-  return task.name;
-}
 function seasonLabel(name) {
   const id = { 'весна': 'spring', 'лето': 'summer', 'осень': 'autumn', 'зима': 'winter' }[name];
   return id ? t('season.' + id) : (name || '—');
-}
-function stageLabel(pet, computed) {
-  if (pet.kind === 'hamster' && computed && computed.stage) return t('stage.' + computed.stage);
-  return speciesLabel(pet.kind, pet.species);
-}
-function petTipList(pet) {
-  const c = pet.computed || {};
-  const season = { 'весна': 'spring', 'лето': 'summer', 'осень': 'autumn', 'зима': 'winter' }[c.season];
-  const pack = typeof I18N_TIPS !== 'undefined' && I18N_TIPS[lang];
-  if (!pack || !season || lang === 'ru') return c.tips || [];
-  if (pet.kind === 'hamster' && pack.hamsterSeason && pack.hamsterAge) {
-    return [...(pack.hamsterSeason[season] || []), ...(pack.hamsterAge[c.stage] || [])];
-  }
-  const species = pack.species && pack.species[pet.kind] && pack.species[pet.kind][season];
-  const line = t('pet.ageLine', { age: petAgeText(pet.birthDate, c.ageMonths || 0) });
-  return species ? [...species, line] : (c.tips || []);
 }
 function viewPlant(p) {
   const named = { ...p, name: displayPlantName(p) };
@@ -1469,7 +1029,7 @@ function renderAddPlantForm() {
   $('#formContent').innerHTML = `
     <form id="addPlantForm">
       <div class="m-hero" id="plantFormHero" style="--accent:${accent}">
-        <div class="form-preview" id="plantPreview">${PLANT_ART[sel] || ''}</div>
+        <div class="form-preview" id="plantPreview">${plantArt({ artId: sel })}</div>
         <div class="m-titles">
           <h2 id="modalTitle">${t('newPlant')}</h2>
           <div class="plant-latin" id="plantPreviewName">${plantLabel(sel)}</div>
@@ -1480,7 +1040,7 @@ function renderAddPlantForm() {
         <h3>${t('plant')}</h3>
         <div class="art-grid" id="artGrid">${ids.map((id) =>
           `<button type="button" class="art-pick ${id === sel ? 'is-on' : ''}" data-art="${id}">
-            <span class="art-thumb">${PLANT_ART[id] || ''}</span>
+            <span class="art-thumb">${plantArt({ artId: id })}</span>
             <span class="art-name">${plantLabel(id)}</span>
           </button>`).join('')}</div>
       </div>
@@ -1522,7 +1082,7 @@ function renderAddPlantForm() {
     const typed = $('#newPlantName') ? $('#newPlantName').value.trim() : '';
     $('#plantPreviewName').textContent = isOther ? (typed || plantLabel('other')) : plantLabel(id);
     $('#plantPreviewLatin').textContent = isOther ? t('otherLatin') : plantLatin(id);
-    $('#plantPreview').innerHTML = PLANT_ART[id] || '';
+    $('#plantPreview').innerHTML = plantArt({ artId: id });
   };
   $('#artGrid').querySelectorAll('.art-pick').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1560,142 +1120,6 @@ async function submitAddPlant(e) {
     await mutate('/api/plants', { method: 'POST', body });
     closeForm();
     toast(t('plantAdded'));
-  } catch (err) { toast(err.message); }
-}
-
-function snapshotPetDraft() {
-  if (!$('#newPetName')) return;
-  state._petDraft = {
-    name: $('#newPetName').value,
-    birth: $('#newPetBirth').value,
-    water: $('#newWaterInt').value,
-    food: $('#newFoodInt').value
-  };
-  const rows = $('#customTaskList') ? $('#customTaskList').querySelectorAll('.custom-task-row') : [];
-  state._petCustom = [...rows].map((row, i) => ({
-    name: $('[data-field="name"]', row).value,
-    emoji: document.getElementById(`customEmoji${i}`)?.value || '⭐',
-    intervalDays: Number($('[data-field="days"]', row).value) || 3
-  }));
-}
-
-function renderAddPetForm() {
-  const species = state.catalog.petSpecies || [];
-  const custom = state._petCustom || [];
-  const draft = state._petDraft || {};
-  const spec = species.find((s) => s.kind === state._petKind) || species[0];
-  $('#formContent').innerHTML = `
-    <form id="addPetForm">
-      <div class="m-hero" style="--accent:${spec ? spec.accent : '#C98A4B'}">
-        <div class="form-preview" id="petPreview">${petArt({ id: '', kind: state._petKind })}</div>
-        <div class="m-titles">
-          <h2>${t('newPet')}</h2>
-          <div class="plant-latin" id="petPreviewName">${spec ? escHtml(speciesLabel(spec.kind, spec.species)) : ''}</div>
-        </div>
-      </div>
-      <div class="m-section">
-        <h3>${t('nickname')}</h3>
-        <input class="field-input" type="text" id="newPetName" required maxlength="60" value="${escHtml(draft.name || '')}" placeholder="${t('nickPh')}">
-      </div>
-      <div class="m-section">
-        <h3>${t('species')}</h3>
-        <div class="species-grid" id="speciesGrid">${species.map((s) =>
-          `<button type="button" class="species-pick ${s.kind === state._petKind ? 'is-on' : ''}" data-kind="${s.kind}">
-            <span class="species-art">${petArt({ id: '', kind: s.kind })}</span>
-            <span>${escHtml(speciesLabel(s.kind, s.species))}</span>
-          </button>`).join('')}</div>
-      </div>
-      <div class="m-section">
-        <h3>${t('birth')}</h3>
-        ${dateSlotHtml('newPetBirth', draft.birth || todayIso(), `max="${todayIso()}" required aria-label="${t('birth')}"`)}
-      </div>
-      <div class="m-section">
-        <h3>${t('waterFood')}</h3>
-        <div class="field-row">
-          <label>${t('waterEvery')}<input class="field-input" type="number" id="newWaterInt" min="1" max="60" value="${draft.water || 1}"></label>
-          <label>${t('foodEvery')}<input class="field-input" type="number" id="newFoodInt" min="1" max="60" value="${draft.food || 1}"></label>
-        </div>
-      </div>
-      <div class="m-section">
-        <h3>${t('extraTasks')}</h3>
-        <p class="form-note">${t('extraNote')}</p>
-        ${custom.length < 6 ? `<button type="button" class="btn btn-ghost" id="addCustomTask">${t('addTask')}</button>` : ''}
-        <div id="customTaskList"></div>
-        <button class="btn btn-green form-submit" type="submit">${t('savePet')}</button>
-      </div>
-    </form>`;
-  const list = $('#customTaskList');
-  custom.forEach((row, i) => {
-    const el = document.createElement('div');
-    el.className = 'custom-task-row';
-    el.dataset.idx = String(i);
-    el.innerHTML = `
-      ${emojiButtonHtml(`customEmoji${i}`, row.emoji)}
-      <input type="text" value="${escHtml(row.name)}" data-field="name" placeholder="${t('taskNamePh')}">
-      <label class="custom-days">${t('everyDays')} <input type="number" data-field="days" min="1" max="60" value="${row.intervalDays}"> ${t('daysShort')}</label>
-      <button type="button" class="btn btn-ghost" data-rm-custom="${i}" aria-label="${t('removeTask')}">✕</button>`;
-    list.appendChild(el);
-  });
-  $('#formContent').querySelectorAll('.species-pick').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state._petKind = btn.dataset.kind;
-      const spec = (state.catalog.petSpecies || []).find((s) => s.kind === state._petKind);
-      $('#formContent').querySelectorAll('.species-pick').forEach((b) => b.classList.toggle('is-on', b === btn));
-      $('#petPreview').innerHTML = petArt({ id: '', kind: state._petKind });
-      if (spec) {
-        $('#petPreviewName').textContent = speciesLabel(spec.kind, spec.species);
-        $('.m-hero', $('#formContent')).style.setProperty('--accent', spec.accent);
-      }
-    });
-  });
-  const addCustom = $('#addCustomTask');
-  if (addCustom) {
-    addCustom.addEventListener('click', () => {
-      snapshotPetDraft();
-      state._petCustom.push({ name: '', emoji: '⭐', intervalDays: 3 });
-      renderAddPetForm();
-    });
-  }
-  list.querySelectorAll('[data-rm-custom]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      snapshotPetDraft();
-      state._petCustom.splice(Number(btn.dataset.rmCustom), 1);
-      renderAddPetForm();
-    });
-  });
-  bindDateFaces($('#addPetForm'));
-  wireEmojiButtons($('#addPetForm'));
-  $('#addPetForm').addEventListener('submit', submitAddPet);
-}
-
-function collectCustomTasks() {
-  const rows = $('#customTaskList') ? $('#customTaskList').querySelectorAll('.custom-task-row') : [];
-  const out = [];
-  rows.forEach((row, i) => {
-    const name = $('[data-field="name"]', row).value.trim();
-    const emojiEl = document.getElementById(`customEmoji${i}`);
-    const emoji = emojiEl ? emojiEl.value : '⭐';
-    const intervalDays = Number($('[data-field="days"]', row).value);
-    if (name) out.push({ name, emoji, intervalDays });
-  });
-  return out;
-}
-
-async function submitAddPet(e) {
-  e.preventDefault();
-  const body = {
-    kind: state._petKind,
-    name: $('#newPetName').value.trim(),
-    birthDate: $('#newPetBirth').value,
-    waterIntervalDays: Number($('#newWaterInt').value),
-    foodIntervalDays: Number($('#newFoodInt').value),
-    customTasks: collectCustomTasks()
-  };
-  try {
-    await mutate('/api/pets', { method: 'POST', body });
-    state._petCustom = [];
-    closeForm();
-    toast(t('petAdded'));
   } catch (err) { toast(err.message); }
 }
 
@@ -1738,21 +1162,6 @@ async function deletePlant(id) {
   } catch (err) { toast(err.message); }
 }
 
-async function deletePet(id) {
-  const pet = state.pets.find((item) => item.id === id);
-  const ok = await askConfirm(
-    t('deletePetQ'),
-    pet ? t('deletePetBody', { name: pet.name }) : t('deletePetFallback')
-  );
-  if (!ok) return;
-  try {
-    state.openPetId = null;
-    closeModal();
-    await mutate(`/api/pets/${id}`, { method: 'DELETE' });
-    toast(t('petDeleted'));
-  } catch (err) { toast(err.message); }
-}
-
 /* ————— общий рендер и запуск ————— */
 
 function renderAll() {
@@ -1761,9 +1170,7 @@ function renderAll() {
   renderWeather();
   renderToday();
   renderGrid();
-  renderPets();
   if (state.openPlantId) renderModal();
-  if (state.openPetId) renderPetModal();
 }
 
 $('#calPrev').addEventListener('click', () => {
@@ -1790,8 +1197,7 @@ $('#dateNext').addEventListener('click', () => {
 $('#dateBackdrop').addEventListener('click', (e) => {
   if (e.target === $('#dateBackdrop')) closeAcquiredPicker();
 });
-$('#addPlantBtn').addEventListener('click', () => openForm('plant'));
-$('#addPetBtn').addEventListener('click', () => openForm('pet'));
+$('#addPlantBtn').addEventListener('click', openForm);
 $('#formBackdrop').addEventListener('pointerdown', (e) => {
   if (e.target === e.currentTarget) closeForm();
 });
@@ -1820,8 +1226,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (state.swipeOpen) { closeSwipe(); return; }
   if (!$('#confirmBackdrop').hidden) { $('#confirmCancel').click(); return; }
-  if (state.formKind) closeForm();
-  else if (state.openPlantId || state.openPetId) closeModal();
+  if (state.formOpen) closeForm();
+  else if (state.openPlantId) closeModal();
 });
 
 /* ————— pull-to-refresh: свайп вниз наверху страницы обновляет приложение ————— */
@@ -1843,9 +1249,9 @@ document.addEventListener('keydown', (e) => {
     pull = 0;
   };
 
-  // тянуть можно только с самого верха страницы, когда нет модалки и пин-экрана
+  // тянуть можно только с самого верха страницы, когда нет модалки и экрана выбора профиля
   const canStart = () =>
-    !refreshing &&
+    !refreshing && $('#profileScreen').hidden &&
     document.scrollingElement.scrollTop <= 0 &&
     $('#modalBackdrop').hidden &&
     $('#swipeLayer').hidden;
@@ -1907,34 +1313,12 @@ function collectDueCards() {
     const info = waterInfo(p);
     if (info.state !== 'due') continue;
     cards.push({
-      kind: 'plant',
       id: p.id,
       name: displayPlantName(p),
-      who: t('swipe.plant'),
-      action: t('swipe.water'),
-      emoji: '💧',
       accent: p.accent,
       art: plantArt(p),
       sub: dueSubtitle(info, t('water.first'))
     });
-  }
-  for (const pet of state.pets) {
-    for (const task of pet.tasks || []) {
-      const info = taskInfo(task);
-      if (info.state !== 'due') continue;
-      cards.push({
-        kind: 'pet',
-        id: pet.id,
-        taskId: task.id,
-        name: pet.name,
-        who: t('swipe.pet'),
-        action: taskLabel(task),
-        emoji: task.emoji || '⭐',
-        accent: pet.accent,
-        art: petArt(pet),
-        sub: dueSubtitle(info, t('task.never'))
-      });
-    }
   }
   return cards;
 }
@@ -1944,9 +1328,8 @@ function swipeCardHtml(card, depth) {
     <article class="swipe-card${depth === 0 ? ' is-top' : ''}" data-depth="${depth}" style="--accent:${card.accent || '#2E9E52'}">
       <div class="swipe-art">${card.art || ''}</div>
       <div class="swipe-body">
-        <div class="swipe-who">${escHtml(card.who)}</div>
         <h2>${escHtml(card.name)}</h2>
-        <p class="swipe-action">${card.emoji} ${escHtml(card.action)}</p>
+        <p class="swipe-action">💧 ${t('swipe.water')}</p>
         <p class="swipe-sub">${escHtml(card.sub)}</p>
         ${depth === 0 ? `<p class="swipe-hint">${t('swipe.hint')}</p>` : ''}
       </div>
@@ -2032,7 +1415,7 @@ function closeSwipe() {
   swipeQueue = [];
   const layer = $('#swipeLayer');
   if (layer) layer.hidden = true;
-  if (!state.openPlantId && !state.openPetId && !state.formKind) document.body.style.overflow = '';
+  if (!state.openPlantId && !state.formOpen) document.body.style.overflow = '';
 }
 
 async function commitSwipe(dir) {
@@ -2054,9 +1437,7 @@ async function commitSwipe(dir) {
   if (!state.swipeOpen || token !== swipeToken) { swipeBusy = false; return; }
   if (dir === 'right') {
     try {
-      const url = card.kind === 'plant'
-        ? `/api/plants/${card.id}/waterings`
-        : `/api/pets/${card.id}/tasks/${card.taskId}/done`;
+      const url = `/api/plants/${card.id}/waterings`;
       await mutate(url, { method: 'POST', body: { date: todayIso() } });
     } catch (err) {
       toast(err.message);
@@ -2071,34 +1452,73 @@ async function commitSwipe(dir) {
   renderSwipeStack();
 }
 
-/* ————— вход, регистрация, настройки ————— */
+/* ————— локальные профили ————— */
 
-let authMode = 'login';
-
-function showLoggedOut() {
-  state.user = null;
-  closeSwipe();
-  const actions = $('#topbarActions');
-  if (actions) actions.hidden = true;
-  const screen = $('#lockScreen');
-  if (screen) screen.hidden = false;
+function showProfileForm(create) {
+  $('#profileTitle').textContent = t(create ? 'profile.new' : 'profile.choose');
+  $('#profileForm').hidden = !create;
+  $('#profileList').hidden = create;
+  $('#addProfile').hidden = create || !canAddProfile;
+  $('#cancelProfile').hidden = !$('#profileList').childElementCount;
+  $('#profileError').hidden = true;
 }
 
-function setAuthMode(mode) {
-  authMode = mode;
-  const reg = mode === 'register';
-  $('#authTitle').textContent = reg ? t('register') : t('login');
-  $('#authSubmit').textContent = reg ? t('createBtn') : t('loginBtn');
-  $('#authMode').textContent = reg ? t('hasAccount') : t('noAccount');
-  $('#authPass').autocomplete = reg ? 'new-password' : 'current-password';
-  $('#authError').hidden = true;
+let canAddProfile = false;
+
+async function loadProfiles() {
+  const controls = $('#profileControls');
+  controls.disabled = true;
+  $('#retryProfiles').hidden = true;
+  $('#profileError').hidden = true;
+  try {
+    const { profiles, limit } = await api('/api/auth/profiles');
+    const list = $('#profileList');
+    list.replaceChildren();
+    const art = ['monstera', 'aloe', 'anthurium'];
+    profiles.forEach(({ id, nick }, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'profile-choice';
+      button.innerHTML = plantArt({ artId: art[i % art.length] });
+      const name = document.createElement('span');
+      name.textContent = nick;
+      button.appendChild(name);
+      button.addEventListener('click', () => openProfile('/api/auth/login', { id }));
+      list.appendChild(button);
+    });
+    canAddProfile = profiles.length < limit;
+    showProfileForm(!profiles.length);
+  } catch (error) {
+    showProfileError(error.message);
+    $('#profileTitle').textContent = t('profile.choose');
+    $('#retryProfiles').hidden = false;
+  } finally {
+    controls.disabled = false;
+  }
+}
+
+async function openProfile(path, body) {
+  const controls = $('#profileControls');
+  if (controls.disabled) return;
+  controls.disabled = true;
+  $('#profileError').hidden = true;
+  try {
+    const { user } = await api(path, { method: 'POST', body });
+    await enterApp(user);
+  } catch (error) {
+    if (error.status !== 400) await loadProfiles();
+    showProfileError(error.message);
+  } finally {
+    controls.disabled = false;
+  }
 }
 
 function applyChrome() {
   document.title = t('app.title');
   document.documentElement.lang = lang;
   const logo = document.getElementById('logo');
-  if (logo) logo.innerHTML = lang === 'ru' ? 'Поли<span>вай</span>ка' : 'Pl<span>ant</span>y';
+  logo.innerHTML = lang === 'ru' ? 'Поли<span>вай</span>ка' : 'Pl<span>ant</span>y';
+  $('#profileLogo').innerHTML = logo.innerHTML;
   const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
   if (appleTitle) appleTitle.setAttribute('content', lang === 'ru' ? 'Поливайка' : 'Planty');
   const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
@@ -2109,15 +1529,17 @@ function applyChrome() {
   setText('todayTitle', t('today.title'));
   setText('plantsTitle', t('myPlants'));
   setText('addPlantBtn', t('addPlant'));
-  setText('petsTitle', t('myPets'));
-  setText('addPetBtn', t('addPet'));
   setText('footerBrand', t('footer'));
   setText('confirmCancel', t('keep'));
   setText('confirmOk', t('delete'));
   setText('dateTitle', t('inHome'));
-  setText('authLangCaption', t('language'));
-  setText('authNickLabel', t('nick'));
-  setText('authPassLabel', t('password'));
+  setText('profileLangCaption', t('language'));
+  setText('profileTitle', t($('#profileForm').hidden ? 'profile.choose' : 'profile.new'));
+  setText('profileNameLabel', t('profile.name'));
+  setText('addProfile', t('profile.add'));
+  setText('createProfile', t('profile.create'));
+  setText('cancelProfile', t('cancel'));
+  setText('retryProfiles', t('retry'));
   setText('swipeNo', t('skip'));
   setText('swipeYes', t('done'));
   setAria('calPrev', t('cal.prev'));
@@ -2129,64 +1551,64 @@ function applyChrome() {
   setAria('dateClose', t('close'));
   setAria('settingsClose', t('close'));
   setAria('swipeClose', t('swipe.close'));
-  setAria('calSection', t('myPlants'));
+  setAria('calSection', t('cal.title'));
   setAria('todaySection', t('today.title'));
   setAria('plantsSection', t('myPlants'));
-  setAria('petsSection', t('myPets'));
   setAria('weatherCard', t('weather.title'));
-  const auth = $('#authLang');
-  if (auth) auth.innerHTML = langOptionsHtml(lang);
-  if ($('#authTitle')) setAuthMode(authMode);
+  $('#profileLang').innerHTML = langOptionsHtml(lang);
 }
 
-async function chooseLanguage(next, saveAccount) {
+async function chooseLanguage(next) {
   if (!LANG_IDS.includes(next)) return;
   setLang(next);
   applyChrome();
   if (!state.user) return;
   renderAll();
-  if (state.formKind) renderForm();
+  if (state.formOpen) renderAddPlantForm();
   const swipe = $('#swipeLayer');
   if (swipe && !swipe.hidden) {
-    const keep = new Set(swipeQueue.map((card) => `${card.kind}:${card.id}:${card.taskId || ''}`));
-    swipeQueue = collectDueCards().filter((card) => keep.has(`${card.kind}:${card.id}:${card.taskId || ''}`));
+    const keep = new Set(swipeQueue.map((card) => card.id));
+    swipeQueue = collectDueCards().filter((card) => keep.has(card.id));
     renderSwipeStack();
   }
-  if (!saveAccount) return;
   try {
     await api('/api/settings', { method: 'POST', body: { language: next } });
     if (state.settings) state.settings.language = next;
   } catch (err) { toast(err.message); }
 }
 
-function showAuthError(message) {
-  const el = $('#authError');
+function showProfileError(message) {
+  const el = $('#profileError');
   el.hidden = false;
   el.textContent = message;
 }
 
 async function enterApp(user) {
-  state.user = user;
-  $('#lockScreen').hidden = true;
-  $('#topbarActions').hidden = false;
-  $('#whoName').textContent = user.nick;
   await loadPlants();
-  const accountLang = state.settings && state.settings.language;
-  if (accountLang && LANG_IDS.includes(accountLang)) setLang(accountLang);
+  const profileLang = state.settings.language;
+  if (LANG_IDS.includes(profileLang)) setLang(profileLang);
   else {
     try {
       await api('/api/settings', { method: 'POST', body: { language: lang } });
       if (state.settings) state.settings.language = lang;
     } catch (_) {}
   }
-  applyChrome();
+  state.calCursor = startOfMonth(fromIso(todayIso()));
+  $('#whoName').textContent = user.nick;
   renderAll();
-  if (window.matchMedia('(max-width: 720px)').matches) openSwipe();
+  state.user = user;
+  $('#profileName').value = '';
+  $('#profileScreen').hidden = true;
+  $('.topbar').hidden = false;
+  $('#topbarActions').hidden = false;
+  $('.page').hidden = false;
+  $('.footer').hidden = false;
+  if (window.matchMedia('(max-width: 720px)').matches && state.plants.some((p) => waterInfo(p).state === 'due')) openSwipe();
 }
 
 function closeSettings() {
   $('#settingsBackdrop').hidden = true;
-  document.body.style.overflow = (state.openPlantId || state.openPetId) ? 'hidden' : '';
+  document.body.style.overflow = state.openPlantId ? 'hidden' : '';
 }
 
 function providerHasKey(ai, provider) {
@@ -2302,7 +1724,7 @@ function openSettings() {
   };
   syncProvider();
   $('#settingsLang').addEventListener('change', async () => {
-    await chooseLanguage($('#settingsLang').value, true);
+    await chooseLanguage($('#settingsLang').value);
     if (!$('#settingsBackdrop').hidden) openSettings();
   });
   $('#aiProvider').addEventListener('change', syncProvider);
@@ -2314,18 +1736,10 @@ function openSettings() {
     if (!key && !hasKey) { toast(t('needKey')); return; }
     $('#loadModelsBtn').disabled = true;
     try {
-      let models;
-      if (next === 'openrouter') {
-        let orKey = key;
-        if (!orKey) orKey = (await api('/api/ai/openrouter-key')).key;
-        models = await readOpenRouterModels(orKey);
-      } else {
-        const data = await api('/api/ai/models', {
-          method: 'POST',
-          body: { provider: next, key, scope: $('#gigaScope').value }
-        });
-        models = data.models || [];
-      }
+      const { models } = await api('/api/ai/models', {
+        method: 'POST',
+        body: { provider: next, key, scope: $('#gigaScope').value }
+      });
       if (!models.length) { toast(t('noModels')); return; }
       const current = savedModelId(ai, next);
       const known = models.some((model) => model.id === current);
@@ -2378,28 +1792,43 @@ function openSettings() {
       toast(t('settingsSaved'));
     } catch (err) { toast(err.message); }
   });
-  $('#settingsLogout').addEventListener('click', async () => {
-    try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch (_) {}
-    closeSettings();
-    showLoggedOut();
+  $('#settingsLogout').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api('/api/auth/logout', { method: 'POST', body: {} });
+      // Discard all previous profile data, including pending requests and drafts.
+      location.reload();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
   });
 }
 
-$('#authLang').addEventListener('change', () => chooseLanguage($('#authLang').value, false));
-$('#authMode').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
-$('#authForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const nick = $('#authNick').value.trim();
-  const password = $('#authPass').value;
-  try {
-    const path = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
-    const body = authMode === 'register' ? { nick, password, language: lang } : { nick, password };
-    const data = await api(path, { method: 'POST', body });
-    $('#authPass').value = '';
-    await enterApp(data.user);
-  } catch (err) {
-    showAuthError(err.message);
+$('#profileLang').addEventListener('change', () => {
+  $('#profileError').hidden = true;
+  chooseLanguage($('#profileLang').value);
+});
+$('#retryProfiles').addEventListener('click', loadProfiles);
+$('#addProfile').addEventListener('click', () => {
+  showProfileForm(true);
+  $('#profileName').focus();
+});
+$('#cancelProfile').addEventListener('click', () => {
+  $('#profileName').value = '';
+  showProfileForm(false);
+  $('#addProfile').focus();
+});
+$('#profileForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const nick = $('#profileName').value.trim();
+  if (!nick) {
+    showProfileError(t('err.profileName'));
+    $('#profileName').focus();
+    return;
   }
+  openProfile('/api/auth/register', { nick, language: lang });
 });
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#aiCareCancel').addEventListener('click', closeAiCare);
@@ -2417,13 +1846,14 @@ $('#settingsBackdrop').addEventListener('click', (e) => { if (e.target === $('#s
 
 applyChrome();
 
-function startApp() {
-  api('/api/auth/me')
-    .then((me) => enterApp(me.user))
-    .catch((e) => {
-      showLoggedOut();
-      if (e.message && e.message !== t('err.needLogin')) showAuthError(e.message);
-    });
+async function startApp() {
+  try {
+    const { user } = await api('/api/auth/me');
+    await enterApp(user);
+  } catch (error) {
+    await loadProfiles();
+    if (error.status !== 401) showProfileError(error.message);
+  }
 }
 
 startApp();

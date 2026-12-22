@@ -17,3 +17,4 @@ for (const id of ids) {
   }
 }
 console.log('langs', ids.length, 'keys', keys.length, 'bad', bad);
+if (bad) process.exitCode = 1;

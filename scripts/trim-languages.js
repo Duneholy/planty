@@ -53,11 +53,9 @@ const contentPath = path.join(root, 'public', 'i18n-content.js');
 const contentSrc = fs.readFileSync(contentPath, 'utf8');
 const g = {};
 vm.runInNewContext(contentSrc.replace(/\bconst\b/g, 'var'), g);
-const outContent = `/* Названия, свет, виды и советы — только английский (русский в каталоге). */
+const outContent = `/* Названия растений и освещение — только английский (русский в каталоге). */
 const I18N_NAMES = { en: ${JSON.stringify(g.I18N_NAMES.en, null, 2)} };
 const I18N_LIGHTS = { en: ${JSON.stringify(g.I18N_LIGHTS.en, null, 2)} };
-const I18N_PETS = { en: ${JSON.stringify(g.I18N_PETS.en, null, 2)} };
-const I18N_TIPS = { en: ${JSON.stringify(g.I18N_TIPS.en, null, 2)} };
 `;
 fs.writeFileSync(contentPath, outContent, 'utf8');
 

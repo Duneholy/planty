@@ -296,33 +296,3 @@ const PLANT_ART = {
   </svg>`,
 
 };
-
-// Иллюстрации питомцев. Ключ — id питомца из данных сервера.
-const PET_ART = {
-
-  frodo: `
-  <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Сирийский хомяк Фродо">
-    <ellipse cx="100" cy="172" rx="76" ry="16" fill="#F1DFC0"/>
-    <path d="M34 172 q 12 -12 26 -6 M140 168 q 14 -10 28 2 M60 176 q 10 -8 22 -4" stroke="#E3C89B" stroke-width="4" fill="none" stroke-linecap="round"/>
-    <circle cx="66" cy="58" r="15" fill="#C98A4B"/>
-    <circle cx="66" cy="60" r="8" fill="#8A5A2B"/>
-    <circle cx="134" cy="58" r="15" fill="#C98A4B"/>
-    <circle cx="134" cy="60" r="8" fill="#8A5A2B"/>
-    <path d="M100 48 C 138 48, 156 80, 154 118 C 152 152, 128 166, 100 166 C 72 166, 48 152, 46 118 C 44 80, 62 48, 100 48 Z" fill="#E8A65D"/>
-    <path d="M100 118 C 122 118, 134 134, 132 148 C 130 160, 116 166, 100 166 C 84 166, 70 160, 68 148 C 66 134, 78 118, 100 118 Z" fill="#FFF3E0"/>
-    <path d="M56 92 C 48 96, 44 104, 44 112 M144 92 C 152 96, 156 104, 156 112" stroke="#C98A4B" stroke-width="5" fill="none" stroke-linecap="round"/>
-    <circle cx="82" cy="88" r="6" fill="#2A1E14"/>
-    <circle cx="118" cy="88" r="6" fill="#2A1E14"/>
-    <circle cx="84" cy="86" r="2" fill="#fff"/>
-    <circle cx="120" cy="86" r="2" fill="#fff"/>
-    <ellipse cx="100" cy="102" rx="5" ry="4" fill="#E8837E"/>
-    <path d="M100 106 v6 M100 112 q -6 6 -12 3 M100 112 q 6 6 12 3" stroke="#8A5A2B" stroke-width="3" fill="none" stroke-linecap="round"/>
-    <path d="M62 100 h-16 M64 108 l-15 4 M138 100 h16 M136 108 l15 4" stroke="#B98A5E" stroke-width="2.5" stroke-linecap="round"/>
-    <ellipse cx="84" cy="140" rx="9" ry="7" fill="#D18A45"/>
-    <ellipse cx="116" cy="140" rx="9" ry="7" fill="#D18A45"/>
-    <g transform="rotate(14 100 138)">
-      <ellipse cx="100" cy="138" rx="7" ry="12" fill="#6B4A2B"/>
-      <ellipse cx="100" cy="138" rx="3" ry="8" fill="#8A6236"/>
-    </g>
-  </svg>`
-};

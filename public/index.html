@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar" hidden>
     <div class="topbar-inner">
       <div class="brand">
         <h1 class="logo" id="logo">Поли<span>вай</span>ка</h1>
@@ -32,7 +32,7 @@
     <div class="gingham" aria-hidden="true"></div>
   </header>
 
-  <main class="page">
+  <main class="page" hidden>
     <div class="dash">
     <section class="calendar-card" id="calSection" aria-label="Календарь поливов">
       <div class="calendar-head">
@@ -62,17 +62,9 @@
       </div>
       <div class="plant-grid" id="plantGrid"></div>
     </section>
-
-    <section id="petsSection" aria-label="Мои питомцы">
-      <div class="section-head">
-        <h2 class="section-title" id="petsTitle">Мои питомцы</h2>
-        <button type="button" class="btn btn-green btn-add" id="addPetBtn">＋ Питомец</button>
-      </div>
-      <div class="plant-grid" id="petGrid"></div>
-    </section>
   </main>
 
-  <footer class="footer"><span id="footerBrand">🌿 Поливайка</span> · <a href="https://github.com/Duneholy" target="_blank" rel="noopener">Yury Mikhno</a></footer>
+  <footer class="footer" hidden><span id="footerBrand">🌿 Поливайка</span> · <a href="https://github.com/Duneholy" target="_blank" rel="noopener">Yury Mikhno</a></footer>
 
   <div class="modal-backdrop confirm-backdrop" id="aiCareBackdrop" hidden>
     <div class="modal confirm-sheet" role="dialog" aria-modal="true" aria-labelledby="aiCareTitle">
@@ -134,27 +126,31 @@
     </div>
   </div>
 
-  <div class="lock" id="lockScreen">
-    <div class="lock-card" id="lockCard">
-      <div class="lock-emoji">🌿</div>
-      <label class="lang-field">
-        <span id="authLangCaption">Язык</span>
-        <select class="field-input" id="authLang"></select>
-      </label>
-      <h2 class="lock-title" id="authTitle">Вход</h2>
-      <form class="auth-form" id="authForm">
-        <label><span id="authNickLabel">Ник</span>
-          <input class="field-input" id="authNick" name="nick" autocomplete="username" required minlength="3" maxlength="32">
-        </label>
-        <label><span id="authPassLabel">Пароль</span>
-          <input class="field-input" id="authPass" name="password" type="password" autocomplete="current-password" required minlength="6" maxlength="128">
-        </label>
-        <p class="auth-error" id="authError" hidden></p>
-        <button class="btn btn-green form-submit" type="submit" id="authSubmit">Войти</button>
-      </form>
-      <p class="auth-switch"><button type="button" class="btn btn-ghost" id="authMode">Нет аккаунта — регистрация</button></p>
+  <section class="profiles" id="profileScreen" aria-labelledby="profileTitle">
+    <div class="profile-card">
+      <div class="gingham" aria-hidden="true"></div>
+      <div class="profile-content">
+        <div class="logo" id="profileLogo"></div>
+        <h1 id="profileTitle"></h1>
+        <fieldset id="profileControls" disabled>
+          <div id="profileList"></div>
+          <button type="button" class="btn btn-ghost btn-block" id="addProfile" hidden></button>
+          <form id="profileForm" hidden>
+            <label for="profileName" id="profileNameLabel"></label>
+            <input class="field-input" id="profileName" name="nick" autocomplete="off" required maxlength="32">
+            <button type="submit" class="btn btn-green btn-block" id="createProfile"></button>
+            <button type="button" class="btn btn-ghost btn-block" id="cancelProfile" hidden></button>
+          </form>
+          <p class="profile-error" id="profileError" role="alert" hidden></p>
+          <button type="button" class="btn btn-ghost btn-block" id="retryProfiles" hidden></button>
+          <label class="profile-language">
+            <span id="profileLangCaption"></span>
+            <select class="field-input" id="profileLang"></select>
+          </label>
+        </fieldset>
+      </div>
     </div>
-  </div>
+  </section>
 
   <div class="swipe-layer" id="swipeLayer" hidden>
     <button type="button" class="swipe-close" id="swipeClose" aria-label="Закрыть свайпы">✕</button>

@@ -3,11 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
-const { PLANT_ART_IDS, PLANT_ACCENTS, PLANT_META, LIGHT_OPTIONS, EMOJI_PICKER, PET_SPECIES } = require('./catalogs');
-const accounts = require('./lib/accounts');
+const { PLANT_ART_IDS, PLANT_ACCENTS, PLANT_META, LIGHT_OPTIONS } = require('./catalogs');
 const { PROVIDERS: WEATHER_PROVIDERS, fetchWeather } = require('./lib/weather');
 const { OPENROUTER_MODELS, OPENAI_MODELS, GIGACHAT_MODELS, GIGACHAT_SCOPES, completeChat, listModels } = require('./lib/ai');
 const { PLANT_CARE } = require('./lib/plant-care');
+const { computePlant, wateringSeason } = require('./lib/watering');
 
 // Подхватываем .env из папки проекта (переменные из окружения имеют приоритет)
 const envFile = path.join(__dirname, '.env');
@@ -20,10 +20,11 @@ if (fs.existsSync(envFile)) {
   }
 }
 
+const accounts = require('./lib/accounts');
 const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
 const als = new AsyncLocalStorage();
-let sessions = accounts.loadSessions();
+const sessions = accounts.loadSessions();
 
 const TIMEZONES = [
   'Europe/Kaliningrad', 'Europe/Moscow', 'Europe/Samara', 'Asia/Yekaterinburg',
@@ -100,7 +101,9 @@ function setSessionCookie(res, token) {
   res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}`);
 }
 
-function issueSession(res, user) {
+function issueSession(req, res, user) {
+  const previous = readCookie(req, 'sid');
+  if (previous) delete sessions[previous];
   const token = crypto.randomBytes(32).toString('hex');
   sessions[token] = { userId: user.id, exp: Date.now() + 30 * 24 * 3600 * 1000 };
   accounts.saveSessions(sessions);
@@ -287,29 +290,7 @@ const seedPlants = [
   }
 ];
 
-// ---------- Питомцы ----------
-
-const seedPets = [
-  {
-    id: 'frodo',
-    kind: 'hamster',
-    name: 'Фродо',
-    species: 'Сирийский хомяк',
-    latin: 'Mesocricetus auratus',
-    accent: '#C98A4B',
-    birthDate: '2026-04-15',
-    tasks: [
-      { id: 'water',   name: 'Поменять воду',  emoji: '💧', intervalDays: 1, history: [] },
-      { id: 'food',    name: 'Насыпать корм',  emoji: '🌾', intervalDays: 1, history: [] },
-      { id: 'protein', name: 'Дать белок',     emoji: '🥚', intervalDays: 3, history: [] },
-      { id: 'veggies', name: 'Овощи и фрукты', emoji: '🥕', intervalDays: 2, history: [] },
-      { id: 'nuts',    name: 'Орехи',          emoji: '🥜', intervalDays: 7, history: [] }
-    ]
-  }
-];
-
-// Дополняем старый data.json полями, появившимися в новых версиях.
-// noAutoSeed — пустая база нового аккаунта: чужие растения и Фродо туда не попадают.
+// Дополняем старые записи и оставляем только данные о растениях.
 function migrate(data) {
   data.plants = Array.isArray(data.plants) ? data.plants : [];
   data.settings = data.settings || { lat: null, lon: null };
@@ -326,22 +307,12 @@ function migrate(data) {
   data.deletedPlantIds = Array.isArray(data.deletedPlantIds)
     ? data.deletedPlantIds.filter((id) => typeof id === 'string')
     : [];
-  data.deletedPetIds = Array.isArray(data.deletedPetIds)
-    ? data.deletedPetIds.filter((id) => typeof id === 'string')
-    : [];
-  if (!Array.isArray(data.pets)) data.pets = [];
+  delete data.pets;
+  delete data.deletedPetIds;
   if (!data.noAutoSeed) {
     for (const s of seedPlants) {
       if (!data.deletedPlantIds.includes(s.id) && !data.plants.some((p) => p.id === s.id)) data.plants.push(JSON.parse(JSON.stringify(s)));
     }
-    for (const s of seedPets) {
-      if (!data.deletedPetIds.includes(s.id) && !data.pets.some((p) => p.id === s.id)) {
-        data.pets.push(JSON.parse(JSON.stringify(s)));
-      }
-    }
-  }
-  for (const pet of data.pets) {
-    if (pet.chats === undefined) pet.chats = [];
   }
   for (const p of data.plants) {
     const seed = seedPlants.find((s) => s.id === p.id);
@@ -357,12 +328,9 @@ function migrate(data) {
     if (p.artId === undefined) p.artId = p.id;
     if (!p.isCustom && seedPlants.some((s) => s.id === p.id)) p.isCustom = false;
     if (p.isCustom === undefined && !seedPlants.some((s) => s.id === p.id)) p.isCustom = true;
-    if (fillCatalogCare(p)) data._care = true;
+    fillCatalogCare(p);
   }
-  for (const pet of data.pets) {
-    if (pet.kind === undefined) pet.kind = 'hamster';
-  }
-  if (renumberPlantNames(data.plants)) data._renamed = true;
+  renumberPlantNames(data.plants);
   return data;
 }
 
@@ -373,7 +341,13 @@ function careIsEmpty(plant) {
 
 function fillCatalogCare(plant) {
   const care = PLANT_CARE[plant.artId];
-  if (!care || !careIsEmpty(plant)) return false;
+  if (!care) return false;
+  if (!careIsEmpty(plant)) {
+    // Older versions gave the two Nephrolepis exaltata entries different defaults.
+    if (plant.artId !== 'fern-boston' || plant.wateringIntervalDays !== 4) return false;
+    plant.wateringIntervalDays = care.wateringIntervalDays;
+    return true;
+  }
   plant.tempMin = care.tempMin;
   plant.tempMax = care.tempMax;
   plant.humMin = care.humMin;
@@ -429,7 +403,7 @@ function findPlant(id) {
 
 const isIsoDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s));
 
-// Сегодня в часовом поясе из настроек аккаунта
+// Сегодня в часовом поясе из настроек профиля
 function localTodayIso() {
   const tz = (userDb().settings && userDb().settings.timezone) || accounts.serverTimeZone();
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -509,166 +483,13 @@ function getWeather() {
     const userId = als.getStore().userId;
     slot.refreshing = refreshWeather(userId, lat, lon, provider, key).finally(() => { slot.refreshing = null; });
   }
-  return source ? source.data : null;
+  return isFresh ? source.data : null;
 }
 
 // ---------- Формулы: статусы условий и рекомендуемый интервал полива ----------
 
-function seasonInfo(lat) {
-  const tz = (userDb().settings && userDb().settings.timezone) || accounts.serverTimeZone();
-  let m = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric' }).format(new Date())) - 1;
-  if (lat != null && lat < 0) m = (m + 6) % 12; // южное полушарие
-  if (m >= 2 && m <= 4) return { name: 'весна', factor: 1.0 };
-  if (m >= 5 && m <= 7) return { name: 'лето', factor: 1.0 };
-  if (m >= 8 && m <= 10) return { name: 'осень', factor: 1.25 };
-  return { name: 'зима', factor: 1.5 };
-}
-
-// Чем жарче — тем чаще полив (коэффициент меньше единицы укорачивает интервал)
-function tempFactor(t) {
-  if (t == null) return 1.0;
-  if (t >= 28) return 0.75;
-  if (t >= 24) return 0.9;
-  if (t >= 18) return 1.0;
-  if (t >= 12) return 1.3;
-  return 1.6;
-}
-
-// Чем суше воздух — тем быстрее сохнет грунт
-function humFactor(h) {
-  if (h == null) return 1.0;
-  if (h >= 70) return 1.15;
-  if (h >= 40) return 1.0;
-  return 0.85;
-}
-
-function rangeStatus(value, min, max, margin) {
-  if (value == null || min == null || max == null) return null;
-  if (value >= min && value <= max) return 'good';
-  if (value >= min - margin && value <= max + margin) return 'warn';
-  return 'bad';
-}
-
-function computePlant(p, weather) {
-  const lat = userDb().settings ? userDb().settings.lat : null;
-  const effTemp = p.envTemp != null ? p.envTemp : (weather ? weather.temp : null);
-  const effHum = p.envHumidity != null ? p.envHumidity : (weather ? weather.hum : null);
-  const tempSource = p.envTemp != null ? 'manual' : (weather ? 'weather' : null);
-  const humSource = p.envHumidity != null ? 'manual' : (weather ? 'weather' : null);
-  const season = seasonInfo(lat);
-  const tf = tempFactor(effTemp);
-  const hf = humFactor(effHum);
-  const recommendedInterval = Math.min(40, Math.max(2, Math.round(p.wateringIntervalDays * season.factor * tf * hf)));
-  // Действующий интервал: ручной, если владелец его задал, иначе — умный
-  const activeInterval = p.intervalMode === 'manual' && p.manualInterval ? p.manualInterval : recommendedInterval;
-  return {
-    effTemp, effHum, tempSource, humSource,
-    tempStatus: rangeStatus(effTemp, p.tempMin, p.tempMax, 3),
-    humStatus: rangeStatus(effHum, p.humMin, p.humMax, 10),
-    season: season.name,
-    factors: { season: season.factor, temp: tf, hum: hf },
-    recommendedInterval,
-    activeInterval
-  };
-}
-
-// ---------- Питомцы: возраст и рекомендации по сезону/возрасту ----------
-
-function ageMonths(birthDate) {
-  const from = new Date(birthDate);
-  const now = new Date();
-  let months = (now.getFullYear() - from.getFullYear()) * 12 + (now.getMonth() - from.getMonth());
-  if (now.getDate() < from.getDate()) months -= 1;
-  return Math.max(0, months);
-}
-
-function hamsterStage(months) {
-  if (months < 2) return { id: 'baby', name: 'малыш' };
-  if (months < 6) return { id: 'young', name: 'молодой хомяк' };
-  if (months < 18) return { id: 'adult', name: 'взрослый хомяк' };
-  return { id: 'senior', name: 'пожилой хомяк' };
-}
-
-const HAMSTER_SEASON_TIPS = {
-  'весна': [
-    '🌤 Световой день растёт, хомяк активнее — проверьте колесо и добавьте игрушек и туннелей',
-    '🚪 На время проветривания уносите клетку в другую комнату: весенние сквозняки — частая причина простуд',
-    '🥬 Свежую зелень и сезонные овощи вводите постепенно, маленькими порциями'
-  ],
-  'лето': [
-    '🌡 Жара опасна: при 26 °C и выше есть риск теплового удара — уберите клетку от солнца, держите комнату прохладной',
-    '🧊 Положите в клетку керамическую плитку или охлаждённый камень — хомяк ляжет на него, чтобы остыть',
-    '💧 В жару вода быстро портится — меняйте её чаще и следите, чтобы поилка не пустела',
-    '🥕 Сочные овощи и фрукты убирайте из клетки через 3–4 часа: летом они закисают быстрее'
-  ],
-  'осень': [
-    '🍂 Осенью хомяки усиленно делают запасы — чаще проверяйте кладовые и убирайте испортившиеся продукты',
-    '🏠 Дайте больше бумажного наполнителя и салфеток: хомяк готовит тёплое гнездо к «зиме»',
-    '🌡 С началом отопительного сезона не ставьте клетку вплотную к батарее и следите за сухостью воздуха'
-  ],
-  'зима': [
-    '🌡 Не допускайте похолодания ниже 18 °C: при 15 °C и ниже хомяк может впасть в опасное для жизни оцепенение',
-    '🚪 Уберите клетку от холодных окон и сквозняков, но и не вплотную к батарее',
-    '🏠 Побольше материала для гнезда — салфетки без запаха, бумажный наполнитель',
-    '🌾 Зимой аппетит чуть выше — порцию корма можно немного увеличить, но следите за запасами в кладовых'
-  ]
-};
-
-const HAMSTER_AGE_TIPS = {
-  baby: [
-    '🍼 Малышу нужен белок для роста — давайте его чаще, каждые 2–3 дня: варёное яйцо, нежирный творог, гаммарус',
-    '🤲 Приручайте постепенно: сначала дайте привыкнуть к голосу и запаху руки, потом угощайте с ладони',
-    '😴 Не будите днём и не берите на руки против воли — стресс в этом возрасте особенно вреден'
-  ],
-  young: [
-    '🏃 Самый активный возраст: обязательно колесо со сплошной поверхностью диаметром от 28 см',
-    '🕳 Насыпьте подстилку слоем 15–20 см — молодые хомяки обожают рыть норы',
-    '🥚 Белок 2–3 раза в неделю поддержит рост мышц',
-    '🦷 Зубы растут всю жизнь — в клетке всегда должен быть минеральный камень или веточки плодовых деревьев'
-  ],
-  adult: [
-    '⚖️ Следите за весом: взрослый сирийский хомяк весит примерно 120–180 г, резкие изменения — повод насторожиться',
-    '🥜 Орехи и семечки — лакомство, а не основа рациона: из-за жирности не чаще пары раз в неделю',
-    '🧭 Поддерживайте распорядок: уборка, кормление и игры примерно в одно время — хомяки любят предсказуемость'
-  ],
-  senior: [
-    '👴 После полутора лет хомяк — пенсионер: больше спит и меньше бегает, это нормально',
-    '🥣 Если стал хуже грызть, твёрдый корм можно слегка размачивать водой',
-    '🪜 Уберите высокие этажи и лесенки — падения с возрастом опаснее',
-    '⚖️ Раз в неделю проверяйте вес и шерсть: быстрое похудение или проплешины — повод показаться ветеринару'
-  ]
-};
-
-const petSpeciesByKind = Object.fromEntries(PET_SPECIES.map((s) => [s.kind, s]));
-
-function computePet(pet) {
-  const lat = userDb().settings ? userDb().settings.lat : null;
-  const season = seasonInfo(lat);
-  const months = ageMonths(pet.birthDate);
-  const spec = petSpeciesByKind[pet.kind] || petSpeciesByKind.hamster;
-  let stage;
-  let tips;
-  if (pet.kind === 'hamster') {
-    stage = hamsterStage(months);
-    tips = [...(HAMSTER_SEASON_TIPS[season.name] || []), ...(HAMSTER_AGE_TIPS[stage.id] || [])];
-  } else {
-    stage = { id: pet.kind, name: spec.species };
-    tips = [
-      ...((spec.seasonTips && spec.seasonTips[season.name]) || []),
-      `🐾 Возраст: ${petAgeTextRu(months)} — подстраивайте порции и активность.`
-    ];
-  }
-  return {
-    ageMonths: months,
-    stage: stage.id,
-    stageName: stage.name,
-    season: season.name,
-    tips
-  };
-}
-
-function findPet(id) {
-  return userDb().pets.find((p) => p.id === id);
+function currentSeason() {
+  return wateringSeason(userDb().settings.lat, localTodayIso());
 }
 
 // ---------- API ----------
@@ -677,15 +498,61 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-const NICK_RE = /^[a-zA-Z0-9_\-\u0400-\u04FF]{3,32}$/;
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+function publicProfile({ id, nick }) {
+  return { id, nick };
+}
+
+app.get('/api/auth/profiles', (req, res) => {
+  res.json({ profiles: accounts.loadUsers().map(publicProfile), limit: accounts.PROFILE_LIMIT });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const nick = typeof req.body.nick === 'string' ? req.body.nick.trim().normalize('NFC') : '';
+  if (!nick || [...nick].length > 32 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(nick)) {
+    return res.status(400).json({ error: 'Укажите имя профиля (1–32 символа)' });
+  }
+  const users = accounts.loadUsers();
+  if (users.some((u) => u.nick.normalize('NFC').toLowerCase() === nick.toLowerCase())) {
+    return res.status(409).json({ error: 'Такой профиль уже есть' });
+  }
+  if (users.length >= accounts.PROFILE_LIMIT) {
+    return res.status(409).json({ error: 'Можно создать не более 3 профилей' });
+  }
+  const language = ['en', 'ru'].includes(req.body.language) ? req.body.language : 'ru';
+  const user = { id: crypto.randomUUID(), nick, createdAt: new Date().toISOString() };
+  accounts.createUserFiles(user.id, migrate({
+    noAutoSeed: true,
+    plants: [],
+    settings: { lat: null, lon: null, language }
+  }));
+  accounts.saveUsers([...users, user]);
+  issueSession(req, res, user);
+  res.json({ user: publicProfile(user) });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const user = accounts.loadUsers().find((u) => u.id === req.body.id);
+  if (!user) return res.status(404).json({ error: 'Профиль не найден' });
+  issueSession(req, res, user);
+  res.json({ user: publicProfile(user) });
+});
 
 app.use('/api', (req, res, next) => {
-  if (req.path === '/auth/register' || req.path === '/auth/login') return next();
   const token = readCookie(req, 'sid');
   const session = token && sessions[token];
   const user = session && session.exp > Date.now()
     ? accounts.loadUsers().find((u) => u.id === session.userId)
     : null;
+  // Another tab may have switched profiles since this page was opened.
+  const expectedProfile = req.get('X-Planty-Profile');
+  if (user && expectedProfile && expectedProfile !== user.id) {
+    return res.status(401).json({ error: 'Нужно войти' });
+  }
   if (!user) {
     if (req.path === '/auth/logout') return next();
     return res.status(401).json({ error: 'Нужно войти' });
@@ -694,44 +561,8 @@ app.use('/api', (req, res, next) => {
     const data = accounts.loadUserRecord(user.id, migrate);
     als.run({ userId: user.id, db: data, nick: user.nick }, () => next());
   } catch (_) {
-    res.status(500).json({ error: 'Не удалось открыть данные аккаунта' });
+    res.status(500).json({ error: 'Не удалось открыть данные профиля' });
   }
-});
-
-app.post('/api/auth/register', (req, res) => {
-  const nick = typeof req.body.nick === 'string' ? req.body.nick.trim() : '';
-  const password = typeof req.body.password === 'string' ? req.body.password : '';
-  if (!NICK_RE.test(nick)) return res.status(400).json({ error: 'Ник: 3–32 символа, буквы, цифры, _ и -' });
-  if (password.length < 6 || password.length > 128) return res.status(400).json({ error: 'Пароль: от 6 до 128 символов' });
-  const users = accounts.loadUsers();
-  if (users.some((u) => u.nick.toLowerCase() === nick.toLowerCase())) {
-    return res.status(409).json({ error: 'Такой ник уже занят' });
-  }
-  const id = crypto.randomUUID();
-  const { salt, hash } = accounts.hashPassword(password);
-  const user = { id, nick, salt, hash, createdAt: new Date().toISOString() };
-  users.push(user);
-  accounts.saveUsers(users);
-  accounts.createUserFiles(id, migrate({
-    noAutoSeed: true,
-    plants: [],
-    pets: [],
-    deletedPlantIds: [],
-    settings: { lat: null, lon: null, language: ['en', 'ru'].includes(req.body.language) ? req.body.language : 'ru' }
-  }));
-  issueSession(res, user);
-  res.json({ user: { id: user.id, nick: user.nick } });
-});
-
-app.post('/api/auth/login', (req, res) => {
-  const nick = typeof req.body.nick === 'string' ? req.body.nick.trim() : '';
-  const password = typeof req.body.password === 'string' ? req.body.password : '';
-  const user = accounts.loadUsers().find((u) => u.nick.toLowerCase() === nick.toLowerCase());
-  if (!user || !accounts.verifyPassword(password, user.salt, user.hash)) {
-    return res.status(401).json({ error: 'Неверный ник или пароль' });
-  }
-  issueSession(res, user);
-  res.json({ user: { id: user.id, nick: user.nick } });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -750,15 +581,10 @@ app.get('/api/auth/me', (req, res) => {
 });
 
 app.get('/api/plants', async (req, res) => {
-  if (userDb()._renamed || userDb()._care) {
-    delete userDb()._renamed;
-    delete userDb()._care;
-    saveData();
-  }
   const weather = await getWeather();
+  const season = currentSeason();
   res.json({
-    plants: userDb().plants.map((p) => ({ ...p, computed: computePlant(p, weather) })),
-    pets: userDb().pets.map((p) => ({ ...p, computed: computePet(p) })),
+    plants: userDb().plants.map((p) => ({ ...p, computed: computePlant(p, weather, season) })),
     settings: publicSettings(userDb().settings),
     weather,
     llmEnabled: llmReady(userDb().settings),
@@ -767,8 +593,6 @@ app.get('/api/plants', async (req, res) => {
       plantMeta: Object.fromEntries(Object.entries(PLANT_META).map(([id, [name, latin]]) => [id, { name, latin }])),
       lights: LIGHT_OPTIONS,
       accents: PLANT_ACCENTS,
-      petSpecies: PET_SPECIES.map(({ kind, species, latin, accent }) => ({ kind, species, latin, accent })),
-      emojis: EMOJI_PICKER,
       timezones: timezoneChoices(),
       serverTimezone: accounts.serverTimeZone(),
       weatherProviders: WEATHER_PROVIDERS,
@@ -864,169 +688,6 @@ app.delete('/api/plants/:id', (req, res) => {
   renumberPlantNames(userDb().plants);
   saveData();
   res.json({ ok: true });
-});
-
-// ---------- API питомцев ----------
-
-app.post('/api/pets', (req, res) => {
-  const spec = petSpeciesByKind[req.body.kind];
-  if (!spec) return res.status(400).json({ error: 'Выберите вид питомца из списка' });
-  const cleanName = typeof req.body.name === 'string' ? req.body.name.trim().slice(0, 60) : '';
-  if (!cleanName) return res.status(400).json({ error: 'Укажите кличку питомца' });
-  const { birthDate } = req.body;
-  if (!isIsoDate(birthDate)) return res.status(400).json({ error: 'Нужна дата рождения ГГГГ-ММ-ДД' });
-  if (isFutureDate(birthDate)) return res.status(400).json({ error: 'Дата рождения не может быть в будущем' });
-  const waterDays = Math.round(Number(req.body.waterIntervalDays) || 1);
-  const foodDays = Math.round(Number(req.body.foodIntervalDays) || 1);
-  if (!(waterDays >= 1 && waterDays <= 60) || !(foodDays >= 1 && foodDays <= 60)) {
-    return res.status(400).json({ error: 'Интервалы воды и корма — целые числа 1–60' });
-  }
-  const customIn = Array.isArray(req.body.customTasks) ? req.body.customTasks : [];
-  if (customIn.length > 6) return res.status(400).json({ error: 'Не больше 6 дополнительных дел' });
-  const tasks = [
-    { id: 'water', name: 'Поменять воду', emoji: '💧', intervalDays: waterDays, history: [] },
-    { id: 'food', name: 'Насыпать корм', emoji: '🌾', intervalDays: foodDays, history: [] }
-  ];
-  for (const t of customIn) {
-    const name = typeof t.name === 'string' ? t.name.trim().slice(0, 60) : '';
-    const emoji = typeof t.emoji === 'string' ? t.emoji.trim() : '';
-    const intervalDays = Math.round(Number(t.intervalDays));
-    if (!name) return res.status(400).json({ error: 'У каждого дела должно быть название' });
-    if (!EMOJI_PICKER.includes(emoji)) {
-      return res.status(400).json({ error: 'Выберите эмодзи из сетки' });
-    }
-    if (!(intervalDays >= 1 && intervalDays <= 60)) return res.status(400).json({ error: 'Интервал дела — от 1 до 60 дней' });
-    tasks.push({
-      id: crypto.randomUUID(),
-      name,
-      emoji,
-      intervalDays,
-      history: []
-    });
-  }
-  const pet = {
-    id: crypto.randomUUID(),
-    kind: spec.kind,
-    name: cleanName,
-    species: spec.species,
-    latin: spec.latin,
-    accent: spec.accent,
-    birthDate,
-    tasks,
-    chats: []
-  };
-  userDb().pets.push(pet);
-  saveData();
-  res.status(201).json(pet);
-});
-
-app.delete('/api/pets/:id', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  if (seedPets.some((s) => s.id === pet.id) && !userDb().deletedPetIds.includes(pet.id)) {
-    userDb().deletedPetIds.push(pet.id);
-  }
-  userDb().pets = userDb().pets.filter((p) => p.id !== req.params.id);
-  saveData();
-  res.json({ ok: true });
-});
-
-app.post('/api/pets/:id/tasks', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  const customCount = pet.tasks.filter((t) => t.id !== 'water' && t.id !== 'food').length;
-  if (customCount >= 6) return res.status(400).json({ error: 'Не больше 6 дополнительных дел' });
-  const name = typeof req.body.name === 'string' ? req.body.name.trim().slice(0, 60) : '';
-  const emoji = typeof req.body.emoji === 'string' ? req.body.emoji.trim() : '';
-  const intervalDays = Math.round(Number(req.body.intervalDays));
-  if (!name) return res.status(400).json({ error: 'Укажите название дела' });
-  if (!EMOJI_PICKER.includes(emoji)) {
-    return res.status(400).json({ error: 'Выберите эмодзи из сетки' });
-  }
-  if (!(intervalDays >= 1 && intervalDays <= 60)) return res.status(400).json({ error: 'Интервал — от 1 до 60 дней' });
-  pet.tasks.push({
-    id: crypto.randomUUID(),
-    name,
-    emoji,
-    intervalDays,
-    history: []
-  });
-  saveData();
-  res.json(pet);
-});
-
-app.delete('/api/pets/:id/tasks/:taskId', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  if (req.params.taskId === 'water' || req.params.taskId === 'food') {
-    return res.status(400).json({ error: 'Воду и корм удалить нельзя — только настроить интервал' });
-  }
-  const before = pet.tasks.length;
-  pet.tasks = pet.tasks.filter((t) => t.id !== req.params.taskId);
-  if (pet.tasks.length === before) return res.status(404).json({ error: 'Задача не найдена' });
-  saveData();
-  res.json(pet);
-});
-
-app.patch('/api/pets/:id', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  const { birthDate } = req.body;
-  if (birthDate !== undefined) {
-    if (!isIsoDate(birthDate)) return res.status(400).json({ error: 'Нужна дата в формате ГГГГ-ММ-ДД' });
-    if (isFutureDate(birthDate)) return res.status(400).json({ error: 'Дата рождения не может быть в будущем' });
-    pet.birthDate = birthDate;
-  }
-  saveData();
-  res.json(pet);
-});
-
-app.patch('/api/pets/:id/tasks/:taskId', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  const task = pet.tasks.find((t) => t.id === req.params.taskId);
-  if (!task) return res.status(404).json({ error: 'Задача не найдена' });
-  const { intervalDays } = req.body;
-  if (!(Number.isInteger(intervalDays) && intervalDays >= 1 && intervalDays <= 60)) {
-    return res.status(400).json({ error: 'Интервал — целое число от 1 до 60 дней' });
-  }
-  task.intervalDays = intervalDays;
-  saveData();
-  res.json(pet);
-});
-
-app.post('/api/pets/:id/tasks/:taskId/done', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  const task = pet.tasks.find((t) => t.id === req.params.taskId);
-  if (!task) return res.status(404).json({ error: 'Задача не найдена' });
-  const { date } = req.body;
-  if (!isIsoDate(date)) return res.status(400).json({ error: 'Нужна дата в формате ГГГГ-ММ-ДД' });
-  if (isFutureDate(date)) return res.status(400).json({ error: 'Нельзя отметить дело будущим числом' });
-  if (!task.history.includes(date)) {
-    task.history.push(date);
-    task.history.sort();
-    saveData();
-  }
-  res.json(pet);
-});
-
-app.delete('/api/pets/:id/chats/:chatId', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  pet.chats = pet.chats.filter((c) => c.id !== req.params.chatId);
-  saveData();
-  res.json(pet);
-});
-
-app.delete('/api/pets/:id/tasks/:taskId/done/:date', (req, res) => {
-  const pet = findPet(req.params.id);
-  if (!pet) return res.status(404).json({ error: 'Питомец не найден' });
-  const task = pet.tasks.find((t) => t.id === req.params.taskId);
-  if (!task) return res.status(404).json({ error: 'Задача не найдена' });
-  task.history = task.history.filter((d) => d !== req.params.date);
-  saveData();
-  res.json(pet);
 });
 
 app.post('/api/settings', (req, res) => {
@@ -1249,11 +910,11 @@ ${(plant.careTips || []).map((t) => `  - ${t}`).join('\n')}
 - Погода на улице: ${weather ? `${weather.temp} °C, влажность ${weather.hum} %` : 'нет данных (координаты не заданы)'}
 - Температура у растения: ${comp.effTemp != null ? `${comp.effTemp} °C (${src(comp.tempSource)}) — ${statusWord(comp.tempStatus)}` : 'нет данных'}
 - Влажность у растения: ${comp.effHum != null ? `${comp.effHum} % (${src(comp.humSource)}) — ${statusWord(comp.humStatus)}` : 'нет данных'}
-- Сезон: ${comp.season}
+- Сезон: ${comp.season || 'сезонная поправка не применяется'}
 
 Полив:
 - Базовый интервал: раз в ${plant.wateringIntervalDays} дн.
-- Умный интервал с учётом сезона, температуры и влажности (посчитан приложением): раз в ${comp.recommendedInterval} дн.
+- Умный интервал проверки потребности в поливе: раз в ${comp.recommendedInterval} дн. Учитывай состояние субстрата, корней и период покоя. Дата проверки не означает обязательный полив.
 - Режим: ${plant.intervalMode === 'manual' ? `ручной — владелец сам задал раз в ${plant.manualInterval} дн.` : 'умный (по формуле приложения)'}
 - Действующий интервал, по которому строится расписание: раз в ${comp.activeInterval} дн.
 - Последние отмеченные поливы: ${recent}
@@ -1262,41 +923,6 @@ ${(plant.careTips || []).map((t) => `  - ${t}`).join('\n')}
 ${notes}
 
 Сегодня ${localTodayIso()}. Опирайся на эти данные, когда советуешь по поливу и уходу.`;
-}
-
-function petAgeTextRu(months) {
-  if (months <= 0) return 'меньше месяца';
-  const y = Math.floor(months / 12);
-  const m = months % 12;
-  return [y > 0 ? `${y} г.` : '', m > 0 ? `${m} мес.` : ''].filter(Boolean).join(' ');
-}
-
-function buildPetSystemPrompt(pet, comp) {
-  const today = localTodayIso();
-  const schedule = pet.tasks.map((t) => {
-    const recent = t.history.slice(-5).join(', ') || 'ещё не отмечалось';
-    const next = t.history.length
-      ? new Date(new Date(t.history[t.history.length - 1]).getTime() + t.intervalDays * 86400000).toISOString().slice(0, 10)
-      : 'уже пора (отметок нет)';
-    return `- ${t.name}: раз в ${t.intervalDays} дн.; последние отметки: ${recent}; следующий раз по графику: ${next}`;
-  }).join('\n');
-  return `Ты — дружелюбный консультант по содержанию домашних грызунов в семейном приложении по уходу за питомцами.
-Отвечай на языке пользователя (${replyLanguageName()}), коротко и по делу, тёплым тоном, без лишней воды. Можно уместные эмодзи, но умеренно.
-Если в вопросе описаны тревожные симптомы (вялость, отказ от еды, мокрый хвост, опухоли, раны), мягко, но настойчиво советуй очный визит к ветеринару-ратологу.
-
-Карточка питомца, о котором идёт разговор:
-- Имя: ${pet.name}
-- Вид: ${pet.species} (${pet.latin})
-- Дата рождения: ${pet.birthDate} (возраст: ${petAgeTextRu(comp.ageMonths)} — ${comp.stageName})
-- Сезон сейчас: ${comp.season}
-
-График ухода и кормления (интервалы задал владелец, отметки — реальные выполнения):
-${schedule}
-
-Рекомендации приложения по текущему сезону и возрасту (учитывай их в ответах):
-${comp.tips.map((t) => `- ${t}`).join('\n')}
-
-Сегодня ${today}. Опирайся на возраст, вид и график кормления, когда отвечаешь: например, советуя лакомства, сверяйся с интервалами «Орехи» и «Овощи и фрукты», а при вопросах о рационе учитывай стадию жизни.`;
 }
 
 app.post('/api/ai/models', async (req, res) => {
@@ -1317,24 +943,18 @@ app.post('/api/ai/models', async (req, res) => {
   }
 });
 
-function appendChatTurn(subject, chat, message, reply) {
+function appendChatTurn(plant, chat, message, reply) {
   const now = new Date().toISOString();
   let target = chat;
   if (!target) {
     target = { id: crypto.randomUUID(), title: message.slice(0, 48), createdAt: now, updatedAt: now, messages: [] };
-    if (!Array.isArray(subject.chats)) subject.chats = [];
-    subject.chats.unshift(target);
+    if (!Array.isArray(plant.chats)) plant.chats = [];
+    plant.chats.unshift(target);
   }
   target.messages.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
   target.updatedAt = now;
   return target;
 }
-
-app.get('/api/ai/openrouter-key', (req, res) => {
-  const key = (userDb().settings.ai || {}).openrouterKey;
-  if (!key) return res.status(400).json({ error: 'Сначала введите API-ключ' });
-  res.json({ key });
-});
 
 app.post('/api/chat', async (req, res) => {
   const ai = userDb().settings.ai || {};
@@ -1342,15 +962,13 @@ app.post('/api/chat', async (req, res) => {
     return res.status(503).json({ error: 'Чат выключен: в настройках укажите ключ OpenRouter, OpenAI или Сбера.' });
   }
   const plant = req.body.plantId ? findPlant(req.body.plantId) : null;
-  const pet = !plant && req.body.petId ? findPet(req.body.petId) : null;
-  const subject = plant || pet;
-  if (!subject) return res.status(404).json({ error: 'Растение или питомец не найдены' });
+  if (!plant) return res.status(404).json({ error: 'Растение не найдено' });
 
   const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 4000) : '';
   if (!message) return res.status(400).json({ error: 'Нет сообщения пользователя' });
 
   const chatId = req.body.chatId || null;
-  const chat = chatId ? subject.chats.find((c) => c.id === chatId) : null;
+  const chat = chatId ? plant.chats.find((c) => c.id === chatId) : null;
   if (chatId && !chat) return res.status(404).json({ error: 'Чат не найден' });
 
   const history = (chat ? chat.messages : [])
@@ -1359,50 +977,18 @@ app.post('/api/chat', async (req, res) => {
     .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
   const clean = [...history, { role: 'user', content: message }];
 
-  let systemPrompt;
-  if (plant) {
-    const weather = await getWeather();
-    systemPrompt = buildSystemPrompt(plant, weather, computePlant(plant, weather));
-  } else {
-    systemPrompt = buildPetSystemPrompt(pet, computePet(pet));
-  }
+  const weather = await getWeather();
+  const systemPrompt = buildSystemPrompt(plant, weather, computePlant(plant, weather, currentSeason()));
   const messages = [{ role: 'system', content: systemPrompt }, ...clean];
-
-  // С Raspberry Pi исходящий TLS до OpenRouter обрывается. Браузер пользователя до него достучался —
-  // он и забирает ответ, а сервер только собирает промпт и сохраняет реплики.
-  if (ai.provider === 'openrouter') {
-    return res.json({
-      relay: 'openrouter',
-      model: ai.openrouterModel || OPENROUTER_MODELS[0].id,
-      key: ai.openrouterKey,
-      messages
-    });
-  }
 
   try {
     const reply = await completeChat(ai, messages);
-    const target = appendChatTurn(subject, chat, message, reply);
+    const target = appendChatTurn(plant, chat, message, reply);
     saveData();
     res.json({ reply, chatId: target.id });
   } catch (e) {
     res.status(502).json({ error: 'Не удалось получить ответ: ' + e.message });
   }
-});
-
-app.post('/api/chat/commit', (req, res) => {
-  const plant = req.body.plantId ? findPlant(req.body.plantId) : null;
-  const pet = !plant && req.body.petId ? findPet(req.body.petId) : null;
-  const subject = plant || pet;
-  if (!subject) return res.status(404).json({ error: 'Растение или питомец не найдены' });
-  const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 4000) : '';
-  const reply = typeof req.body.reply === 'string' ? req.body.reply.trim().slice(0, 8000) : '';
-  if (!message || !reply) return res.status(400).json({ error: 'Нет сообщения или ответа' });
-  const chatId = req.body.chatId || null;
-  const chat = chatId ? subject.chats.find((c) => c.id === chatId) : null;
-  if (chatId && !chat) return res.status(404).json({ error: 'Чат не найден' });
-  const target = appendChatTurn(subject, chat, message, reply);
-  saveData();
-  res.json({ reply, chatId: target.id });
 });
 
 function clipText(value, max) {
@@ -1505,16 +1091,6 @@ app.post('/api/plants/:id/ai-care', async (req, res) => {
   const ai = userDb().settings.ai || {};
   const messages = careFillMessages(latin);
   const opts = { temperature: 0.2, maxTokens: 1600 };
-  if (ai.provider === 'openrouter') {
-    return res.json({
-      relay: 'openrouter',
-      model: ai.openrouterModel || OPENROUTER_MODELS[0].id,
-      key: ai.openrouterKey,
-      messages,
-      maxTokens: opts.maxTokens,
-      latin
-    });
-  }
   try {
     const reply = await completeChat(ai, messages, opts);
     applyAiCare(plant, parseCareReply(reply), latin);
@@ -1524,22 +1100,6 @@ app.post('/api/plants/:id/ai-care', async (req, res) => {
     const known = e.message === 'Не удалось разобрать ответ модели';
     res.status(502).json({ error: known ? e.message : ('Не удалось получить ответ: ' + e.message) });
   }
-});
-
-app.post('/api/plants/:id/ai-care/apply', (req, res) => {
-  const plant = ownPlantOrError(req, res);
-  if (!plant) return;
-  const latin = readLatinName(req.body || {});
-  const reply = typeof req.body.reply === 'string' ? req.body.reply.trim().slice(0, 12000) : '';
-  if (!latin) return res.status(400).json({ error: 'Укажите латинское название' });
-  if (!reply) return res.status(400).json({ error: 'Нет сообщения или ответа' });
-  try {
-    applyAiCare(plant, parseCareReply(reply), latin);
-  } catch (e) {
-    return res.status(502).json({ error: e.message });
-  }
-  saveData();
-  res.json({ ok: true });
 });
 
 function openBrowser(url) {
@@ -1558,7 +1118,7 @@ function openBrowser(url) {
 }
 
 const server = app.listen(PORT, HOST, () => {
-  const url = `http://localhost:${PORT}`;
+  const url = `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${server.address().port}`;
   console.log(`🌿 Planty (Поливайка): ${url}`);
   console.log(`Часовой пояс сервера: ${accounts.serverTimeZone()}`);
   if (process.env.OPEN_BROWSER === '1') openBrowser(url);

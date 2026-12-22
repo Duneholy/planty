@@ -1,41 +1,46 @@
-﻿@echo off
+@echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
 title Planty
-set "OPEN_BROWSER=1"
+if not defined OPEN_BROWSER set "OPEN_BROWSER=1"
+if not defined HOST set "HOST=127.0.0.1"
 if not defined PORT set "PORT=3000"
+
+if exist "%~dp0runtime\node\node.exe" if exist "%~dp0node_modules\express\" goto launch
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\prepare-runtime.ps1"
 if errorlevel 1 (
   echo.
-  echo  Не получилось подготовить Planty. Проверьте интернет и запустите файл ещё раз.
+  echo  Could not prepare Planty. Check your internet connection and try again.
   echo.
   pause
   exit /b 1
 )
 
-where node >nul 2>&1
-if errorlevel 1 set "PATH=%~dp0runtime\node;%PATH%"
+if exist "%~dp0runtime\node\node.exe" set "PATH=%~dp0runtime\node;%PATH%"
 
 if not exist "%~dp0node_modules\express\" (
   echo.
-  echo  Устанавливаю Planty. Один раз, дальше будет быстрее.
+  echo  Installing Planty...
   echo.
   call npm install --omit=dev
   if errorlevel 1 (
     echo.
-    echo  Не получилось установить Planty. Проверьте интернет и запустите файл ещё раз.
+    echo  Could not install Planty. Check your internet connection and try again.
     echo.
     pause
     exit /b 1
   )
 )
 
-node "%~dp0server.js"
+:launch
+set "NODE_BIN=node"
+if exist "%~dp0runtime\node\node.exe" set "NODE_BIN=%~dp0runtime\node\node.exe"
+"%NODE_BIN%" "%~dp0server.js"
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" (
   echo.
-  echo  Planty остановилась. Можно закрыть это окно.
+  echo  Planty stopped. You can close this window.
   echo.
   pause
 )

@@ -1,7 +1,7 @@
 {
   "name": "planty",
-  "version": "1.0.2",
-  "description": "Planty — a simple, fast app for plants and pets.",
+  "version": "1.1.0",
+  "description": "Planty — a plant care calendar with smart watering reminders.",
   "author": "Yury Mikhno",
   "main": "server.js",
   "type": "commonjs",
@@ -25,6 +25,7 @@
       "lib/**/*",
       "public/**/*",
       "!public/_care*",
+      "LICENSE",
       "package.json",
       "node_modules/**/*"
     ],
@@ -49,7 +50,7 @@
       ]
     },
     "dmg": {
-      "title": "Установите Planty",
+      "title": "Install Planty",
       "contents": [
         { "x": 160, "y": 170, "type": "file" },
         { "x": 430, "y": 170, "type": "link", "path": "/Applications" },

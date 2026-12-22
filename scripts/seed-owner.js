@@ -1,23 +1,21 @@
-// Одноразовый перенос data/data.json в аккаунт. Пароль только из окружения, в репозиторий не пишется.
+// Одноразовый перенос старого data/data.json в профиль.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { hashPassword, loadUsers, saveUsers } = require('../lib/accounts');
+const { PROFILE_LIMIT, loadUsers, saveUsers } = require('../lib/accounts');
 
 const nick = 'mikhno';
-const password = process.env.POLIVAYKA_SEED_PASSWORD || '';
-const dataDir = path.join(__dirname, '..', 'data');
+const dataDir = process.env.PLANT_DATA_DIR || path.join(__dirname, '..', 'data');
 const legacy = path.join(dataDir, 'data.json');
-
-if (!password) {
-  console.error('Задайте POLIVAYKA_SEED_PASSWORD');
-  process.exit(1);
-}
 
 const users = loadUsers();
 if (users.some((u) => u.nick.toLowerCase() === nick)) {
   console.log('Пользователь mikhno уже есть, данные не трогаю');
   process.exit(0);
+}
+if (users.length >= PROFILE_LIMIT) {
+  console.error('Можно создать не более 3 профилей');
+  process.exit(1);
 }
 if (!fs.existsSync(legacy)) {
   console.error('Нет data/data.json — нечего переносить');
@@ -25,10 +23,9 @@ if (!fs.existsSync(legacy)) {
 }
 
 const id = crypto.randomUUID();
-const { salt, hash } = hashPassword(password);
 const dir = path.join(dataDir, 'users', id);
 fs.mkdirSync(dir, { recursive: true });
 fs.copyFileSync(legacy, path.join(dir, 'data.json'));
-users.push({ id, nick, salt, hash, createdAt: new Date().toISOString() });
+users.push({ id, nick, createdAt: new Date().toISOString() });
 saveUsers(users);
-console.log('Аккаунт mikhno создан, текущая база скопирована');
+console.log('Профиль mikhno создан, текущая база скопирована');

@@ -1,0 +1,150 @@
+name: Build Planty
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: windows-2025
+            target: windows-x64
+          - runner: macos-15
+            target: mac-universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Check profiles, watering rules and translations
+        if: matrix.target == 'linux-x64'
+        run: |
+          node --test tests/*.test.js
+          node scripts/check-i18n.js
+
+      - name: Build universal macOS app and installer
+        if: runner.os == 'macOS'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --no-save electron@45.8.2 electron-builder@26.18.0
+          chmod +x "mac/Install Planty.command"
+          npx electron-builder --mac dmg zip --universal --publish never
+          lipo -verify_arch x86_64 arm64 dist/mac-universal/Planty.app/Contents/MacOS/Planty
+          hdiutil verify dist/*.dmg
+          unzip -tq dist/*-mac.zip
+
+      - name: Bundle the server and Node.js runtime
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/Planty/runtime/node
+          cp -R server.js catalogs.js lib public package.json node_modules LICENSE dist/Planty/
+          node_dir=$(dirname "$(command -v node)")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$node_dir/node.exe" dist/Planty/runtime/node/
+            cp Planty.bat dist/Planty/
+          else
+            cp "$node_dir/node" dist/Planty/runtime/node/
+            install -m 755 Planty.sh dist/Planty/
+          fi
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/nodejs/node/$(node -v)/LICENSE" \
+            -o dist/Planty/runtime/node/LICENSE
+
+      - name: Smoke-test the portable launcher
+        if: runner.os != 'macOS'
+        shell: bash
+        working-directory: dist/Planty
+        env:
+          PORT: '31456'
+          OPEN_BROWSER: '0'
+          PLANT_DATA_DIR: ${{ runner.temp }}/planty-smoke
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmd.exe //c Planty.bat &
+          else
+            ./Planty.sh &
+          fi
+          app_pid=$!
+          trap 'kill "$app_pid" || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "http://127.0.0.1:$PORT/" | grep -F 'id="calGrid"'
+
+      - name: Archive portable app
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          cd dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "Planty-$version-windows-x64.zip" Planty
+          else
+            tar -czf "Planty-$version-${{ matrix.target }}.tar.gz" Planty
+          fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: planty-${{ matrix.target }}
+          path: |
+            dist/Planty-*.dmg
+            dist/Planty-*.zip
+            dist/Planty-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: planty-release-draft
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: planty-*
+          merge-multiple: true
+          path: dist
+      - name: Check all packages and create a draft for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          tag="v$version"
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "::error::Release or draft $tag already exists."
+            exit 1
+          fi
+          cd dist
+          packages=(
+            "Planty-$version-universal.dmg"
+            "Planty-$version-universal-mac.zip"
+            "Planty-$version-windows-x64.zip"
+            "Planty-$version-linux-x64.tar.gz"
+            "Planty-$version-linux-arm64.tar.gz"
+          )
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --title "Planty $version" --notes-file /dev/null "${packages[@]}" SHA256SUMS
